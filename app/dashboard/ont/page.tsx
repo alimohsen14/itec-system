@@ -39,6 +39,7 @@ export default function ONTDashboard() {
   const [isActivating, setIsActivating] = useState(false);
   const [activationResult, setActivationResult] = useState<{ updated: number; skipped: number } | null>(null);
   const [activationError, setActivationError] = useState<string | null>(null);
+  const [activationProgress, setActivationProgress] = useState<string | null>(null);
 
   // Deletion State
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -144,30 +145,125 @@ export default function ONTDashboard() {
     setIsActivating(true);
     setActivationError(null);
     setActivationResult(null);
-
-    const formData = new FormData();
-    formData.append("file", activationFile);
+    setActivationProgress("Preparing warranty start file...");
 
     try {
-      const res = await fetch("/api/ont/activate", {
-        method: "POST",
-        headers: { "x-user-username": localStorage.getItem("username") || "" },
-        body: formData,
-      });
-      const result = await res.json();
-      if (result.success) {
-        setActivationResult({ 
-          updated: result.updated, 
-          skipped: result.skipped 
+      const file = activationFile;
+      const fileName = file.name.toLowerCase();
+      let chunks: string[][] = [];
+
+      if (fileName.endsWith(".csv")) {
+        // Read CSV text
+        const text = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (ev) => resolve(ev.target?.result as string || "");
+          reader.onerror = () => reject(new Error("Failed to read CSV file."));
+          reader.readAsText(file);
         });
-        fetchShipments(); // Refresh UI if counts ever change (though they shouldn't on activation)
+
+        // Split into lines (handling both LF and CRLF)
+        const lines = text.split(/\r?\n/).filter(line => line.trim() !== "");
+        if (lines.length === 0) {
+          throw new Error("The uploaded CSV file is empty.");
+        }
+
+        // Chunk lines (15,000 rows each is optimal and far below the 4.5MB Vercel limit)
+        const CHUNK_SIZE = 15000;
+        for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+          chunks.push(lines.slice(i, i + CHUNK_SIZE));
+        }
+      } else if (fileName.endsWith(".xlsx") || fileName.endsWith(".xls")) {
+        setActivationProgress("Loading Excel parser...");
+        
+        // Dynamically import SheetJS (xlsx) in the browser
+        const XLSX = await import("xlsx");
+        
+        setActivationProgress("Reading Excel workbook...");
+        const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (ev) => resolve(ev.target?.result as ArrayBuffer);
+          reader.onerror = () => reject(new Error("Failed to read Excel file."));
+          reader.readAsArrayBuffer(file);
+        });
+
+        const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
+        const sheetName = workbook.SheetNames[0];
+        if (!sheetName) {
+          throw new Error("Excel workbook contains no sheets.");
+        }
+        
+        const worksheet = workbook.Sheets[sheetName];
+        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+        if (rows.length === 0) {
+          throw new Error("Excel worksheet is empty.");
+        }
+
+        setActivationProgress("Formatting Excel data...");
+        // Helper to escape CSV values correctly
+        const escapeCSVValue = (val: any): string => {
+          if (val === null || val === undefined) return "";
+          if (val instanceof Date) return val.toISOString();
+          const str = String(val);
+          if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+            return `"${str.replace(/"/g, '""')}"`;
+          }
+          return str;
+        };
+
+        // Convert rows to CSV lines
+        const lines = rows.map(row => row.map(escapeCSVValue).join(",")).filter(line => line.trim() !== "");
+
+        // Chunk lines
+        const CHUNK_SIZE = 15000;
+        for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+          chunks.push(lines.slice(i, i + CHUNK_SIZE));
+        }
       } else {
-        setActivationError(result.error || "Activation failed");
+        throw new Error("Unsupported file format. Please upload a CSV or Excel (.xlsx/.xls) file.");
       }
-    } catch (error) {
-      setActivationError("An error occurred during activation upload");
+
+      let totalUpdated = 0;
+      let totalSkipped = 0;
+
+      // Upload CSV chunks sequentially
+      for (let i = 0; i < chunks.length; i++) {
+        setActivationProgress(`Processing batch ${i + 1} of ${chunks.length}...`);
+
+        const chunkLines = chunks[i];
+        const csvContent = chunkLines.join("\n");
+        const chunkBlob = new Blob([csvContent], { type: "text/csv" });
+        const chunkFile = new File([chunkBlob], `chunk_${i + 1}.csv`, { type: "text/csv" });
+
+        const formData = new FormData();
+        formData.append("file", chunkFile);
+
+        const res = await fetch("/api/ont/activate", {
+          method: "POST",
+          headers: { "x-user-username": localStorage.getItem("username") || "" },
+          body: formData,
+        });
+
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+          throw new Error(result.error || `Failed to process batch ${i + 1} of ${chunks.length}`);
+        }
+
+        totalUpdated += result.updated || 0;
+        totalSkipped += result.skipped || 0;
+      }
+
+      setActivationResult({
+        updated: totalUpdated,
+        skipped: totalSkipped
+      });
+      fetchShipments(); // Refresh UI
+
+    } catch (error: any) {
+      console.error("[ONT Activation Error]:", error);
+      setActivationError(error.message || "An error occurred during activation upload.");
     } finally {
       setIsActivating(false);
+      setActivationProgress(null);
     }
   };
 
@@ -275,7 +371,7 @@ export default function ONTDashboard() {
                   <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2 group-hover:rotate-12 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
-                  Import Activation File
+                  Import Warranty Start File
                 </button>
               </div>
             )}
@@ -360,11 +456,11 @@ export default function ONTDashboard() {
                       <p className="text-xs font-bold text-blue-500 uppercase tracking-widest">Shipment Ref</p>
                     </div>
                     <div className="space-y-1">
-                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Activation Date</p>
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Warranty Start Date</p>
                       {searchResult.activationDate ? (
                         <p className="text-lg font-black text-gray-900">{formatONTDate(searchResult.activationDate)}</p>
                       ) : (
-                        <p className="text-sm font-black text-gray-400 italic bg-gray-100/50 inline-block px-3 py-1 rounded-lg">Pending Activation</p>
+                        <p className="text-sm font-black text-gray-400 italic bg-gray-100/50 inline-block px-3 py-1 rounded-lg">Pending Warranty Start</p>
                       )}
                     </div>
                     <div className="space-y-1">
@@ -433,7 +529,7 @@ export default function ONTDashboard() {
                 onClick={() => setShowActivationModal(true)}
                 className="px-8 py-3 bg-white border border-gray-200 text-gray-600 font-bold rounded-xl hover:bg-gray-50 transition-all active:scale-95"
               >
-                Upload Activation File
+                Upload Warranty Start File
               </button>
             </div>
           </div>
@@ -662,7 +758,7 @@ export default function ONTDashboard() {
         </div>
       )}
 
-      {/* Global Activation Modal */}
+      {/* Global Warranty Start Modal */}
       {showActivationModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-gray-900/60 backdrop-blur-sm" onClick={() => !isActivating && setShowActivationModal(false)}></div>
@@ -670,7 +766,7 @@ export default function ONTDashboard() {
             <div className="p-10">
               <div className="flex items-center justify-between mb-10">
                 <div>
-                  <h2 className="text-2xl font-black text-gray-900">Import Activation File</h2>
+                  <h2 className="text-2xl font-black text-gray-900">Import Warranty Start File</h2>
                   <p className="text-gray-500 text-sm font-medium mt-1">Update warranty status across ALL ONTs globally</p>
                 </div>
                 <button onClick={() => setShowActivationModal(false)} className="text-gray-400 hover:text-gray-600 bg-gray-50 p-2 rounded-xl transition-colors">
@@ -696,7 +792,7 @@ export default function ONTDashboard() {
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                       </div>
-                      <p className="text-sm font-bold text-gray-700">{activationFile ? activationFile.name : "Choose Activation File"}</p>
+                      <p className="text-sm font-bold text-gray-700">{activationFile ? activationFile.name : "Choose Warranty Start File"}</p>
                       <p className="text-xs text-gray-400 mt-2 font-medium uppercase tracking-widest">Col O: Serial | Col X: Opening Time</p>
                     </div>
                   </div>
@@ -710,9 +806,9 @@ export default function ONTDashboard() {
                   <button
                     type="submit"
                     disabled={isActivating || !activationFile}
-                    className="w-full py-5 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-2xl shadow-xl shadow-indigo-100 disabled:opacity-50 transition-all active:scale-95"
+                    className="w-full py-5 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-2xl shadow-xl shadow-indigo-100 disabled:opacity-50 transition-all active:scale-95 animate-pulse-duration-1000"
                   >
-                    {isActivating ? "Processing Global Updates..." : "Start Global Activation"}
+                    {isActivating ? (activationProgress || "Processing Global Warranty Updates...") : "Start Global Warranty Updates"}
                   </button>
                 </form>
               ) : (
@@ -723,7 +819,7 @@ export default function ONTDashboard() {
                     </svg>
                   </div>
                   <h3 className="text-2xl font-black text-gray-900 mb-2">Process Complete</h3>
-                  <p className="text-gray-500 font-medium">Global activation update finished</p>
+                  <p className="text-gray-500 font-medium">Global warranty start updates finished</p>
                   
                   <div className="flex justify-center gap-12 mt-10 p-6 bg-gray-50 rounded-3xl">
                     <div>

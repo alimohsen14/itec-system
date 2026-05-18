@@ -274,12 +274,24 @@ export async function activateONTs(activations: ActivationData[]) {
       const openingTime = activationMap.get(ont.serialNumber);
       if (!openingTime) continue;
 
+      const shipment = ont.shipmentId as any;
+      const creationDate = shipment?.deliveryDate || ont.createdAt || new Date();
+      
+      const defaultActivationDate = new Date(creationDate);
+      defaultActivationDate.setMonth(defaultActivationDate.getMonth() + 4);
+
+      let targetActivationDate: Date;
+      if (openingTime < defaultActivationDate) {
+        targetActivationDate = openingTime;
+      } else {
+        targetActivationDate = defaultActivationDate;
+      }
+
       const existingActivationDate = ont.activationDate ? new Date(ont.activationDate) : null;
 
-      // Business Rule: ONLY update if uploaded activation is EARLIER than existing (or if existing is null)
-      if (!existingActivationDate || openingTime < existingActivationDate) {
-        // Warranty Rule: warrantyExpiry = actualActivationDate + 24 months
-        const warrantyExpiry = new Date(openingTime);
+      // Re-evaluate and update if activation date changes (not immutable)
+      if (!existingActivationDate || existingActivationDate.getTime() !== targetActivationDate.getTime()) {
+        const warrantyExpiry = new Date(targetActivationDate);
         warrantyExpiry.setMonth(warrantyExpiry.getMonth() + 24);
 
         bulkOps.push({
@@ -287,7 +299,7 @@ export async function activateONTs(activations: ActivationData[]) {
             filter: { _id: ont._id },
             update: {
               $set: {
-                activationDate: openingTime,
+                activationDate: targetActivationDate,
                 warrantyExpiry: warrantyExpiry
               }
             }
