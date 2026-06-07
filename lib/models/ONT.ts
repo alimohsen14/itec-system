@@ -5,6 +5,7 @@ export interface IONT extends Document {
   shipmentId: mongoose.Types.ObjectId;
   activationDate?: Date | null;
   warrantyExpiry?: Date | null;
+  isActivationLocked: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -30,6 +31,10 @@ const ontSchema = new Schema<IONT>(
     warrantyExpiry: {
       type: Date,
       default: null,
+    },
+    isActivationLocked: {
+      type: Boolean,
+      default: false,
     },
   },
   { timestamps: true }

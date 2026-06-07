@@ -16,6 +16,7 @@ export interface ImportONTParams {
   model: string;
   make: string;
   deliveryDate: Date;
+  existingShipmentId?: string; // For chunked uploads - add to existing shipment
 }
 
 /**
@@ -117,7 +118,7 @@ export async function getONTsByShipment(shipmentId: string, params: PaginationPa
  * Bulk create ONTs and a corresponding shipment
  */
 export async function bulkCreateONTs(params: ImportONTParams) {
-  const { serials, model, make, deliveryDate } = params;
+  const { serials, model, make, deliveryDate, existingShipmentId } = params;
 
   if (!serials || serials.length === 0) {
     throw new Error("No serial numbers provided");
@@ -130,13 +131,23 @@ export async function bulkCreateONTs(params: ImportONTParams) {
     throw new Error("No valid serial numbers to import");
   }
 
-  // 1. Create the Shipment Record
-  const shipment = await ONTShipment.create({
-    deliveryDate,
-    model,
-    make,
-    totalCount: uniqueSerials.length,
-  });
+  // 1. Get or Create the Shipment Record
+  let shipment;
+  if (existingShipmentId) {
+    console.log(`[bulkCreateONTs] Adding to existing shipment: ${existingShipmentId}`);
+    shipment = await ONTShipment.findById(existingShipmentId);
+    if (!shipment) {
+      throw new Error(`Shipment ${existingShipmentId} not found`);
+    }
+  } else {
+    console.log(`[bulkCreateONTs] Creating new shipment`);
+    shipment = await ONTShipment.create({
+      deliveryDate,
+      model,
+      make,
+      totalCount: uniqueSerials.length,
+    });
+  }
 
   console.log(`[bulkCreateONTs] Processing ${uniqueSerials.length} unique serials for shipment: ${shipment._id}`);
 
@@ -213,13 +224,20 @@ export async function bulkCreateONTs(params: ImportONTParams) {
 
   console.log(`[bulkCreateONTs] Final counts - Total: ${uniqueSerials.length}, Inserted: ${insertedCount}, Skipped: ${uniqueSerials.length - insertedCount}`);
 
-  // Update shipment totalCount if some were skipped (e.g. duplicates across shipments)
-  if (insertedCount !== uniqueSerials.length) {
-    shipment.totalCount = insertedCount;
-    await shipment.save();
-  }
-
+  // Update shipment totalCount
   const skippedCount = uniqueSerials.length - insertedCount;
+  if (existingShipmentId) {
+    // For chunked uploads: add to existing count
+    shipment.totalCount = (shipment.totalCount || 0) + insertedCount;
+    await shipment.save();
+    console.log(`[bulkCreateONTs] Updated existing shipment totalCount to: ${shipment.totalCount}`);
+  } else {
+    // For new shipments: set to inserted count if some were skipped
+    if (insertedCount !== uniqueSerials.length) {
+      shipment.totalCount = insertedCount;
+      await shipment.save();
+    }
+  }
 
   return {
     success: true,
@@ -289,23 +307,61 @@ export async function activateONTs(activations: ActivationData[]) {
 
       const existingActivationDate = ont.activationDate ? new Date(ont.activationDate) : null;
 
-      // Re-evaluate and update if activation date changes (not immutable)
-      if (!existingActivationDate || existingActivationDate.getTime() !== targetActivationDate.getTime()) {
-        const warrantyExpiry = new Date(targetActivationDate);
-        warrantyExpiry.setMonth(warrantyExpiry.getMonth() + 24);
+      // TEMPORARY RECOVERY FOR 2001 CORRUPTED ONTs
+      if (existingActivationDate && existingActivationDate.getFullYear() === 2001) {
+        const recoveryWarrantyExpiry = new Date(openingTime);
+        recoveryWarrantyExpiry.setMonth(recoveryWarrantyExpiry.getMonth() + 24);
 
         bulkOps.push({
           updateOne: {
             filter: { _id: ont._id },
             update: {
               $set: {
-                activationDate: targetActivationDate,
-                warrantyExpiry: warrantyExpiry
+                activationDate: openingTime,
+                warrantyExpiry: recoveryWarrantyExpiry,
+                isActivationLocked: true, // Lock it now that it's recovered
               }
             }
           }
         });
+        continue;
       }
+
+      const isStillDefaultActivation = !existingActivationDate || existingActivationDate.getTime() === defaultActivationDate.getTime();
+
+      if (ont.isActivationLocked) {
+        continue;
+      }
+
+      if (existingActivationDate && !isStillDefaultActivation) {
+        bulkOps.push({
+          updateOne: {
+            filter: { _id: ont._id },
+            update: {
+              $set: {
+                isActivationLocked: true,
+              }
+            }
+          }
+        });
+        continue;
+      }
+
+      const warrantyExpiry = new Date(targetActivationDate);
+      warrantyExpiry.setMonth(warrantyExpiry.getMonth() + 24);
+
+      bulkOps.push({
+        updateOne: {
+          filter: { _id: ont._id },
+          update: {
+            $set: {
+              activationDate: targetActivationDate,
+              warrantyExpiry: warrantyExpiry,
+              isActivationLocked: true,
+            }
+          }
+        }
+      });
     }
 
     if (bulkOps.length > 0) {

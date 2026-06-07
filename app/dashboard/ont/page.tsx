@@ -108,51 +108,18 @@ export default function ONTDashboard() {
     if (!importData.file || !importData.model || !importData.make) return;
 
     setIsImporting(true);
-    const formData = new FormData();
-    formData.append("file", importData.file);
-    formData.append("model", importData.model);
-    formData.append("make", importData.make);
-    formData.append("deliveryDate", importData.deliveryDate);
-
+    
     try {
-      const res = await fetch("/api/ont/import", {
-        method: "POST",
-        headers: { "x-user-username": localStorage.getItem("username") || "" },
-        body: formData,
-      });
-      const result = await res.json();
-      if (result.success) {
-        setImportResult({ 
-          shipmentId: result.shipmentId, 
-          inserted: result.inserted, 
-          skipped: result.skipped 
-        });
-        fetchShipments();
-      } else {
-        alert(result.error || "Import failed");
-      }
-    } catch (error) {
-      alert("An error occurred during import");
-    } finally {
-      setIsImporting(false);
-    }
-  };
-
-  const handleActivationUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activationFile) return;
-
-    setIsActivating(true);
-    setActivationError(null);
-    setActivationResult(null);
-    setActivationProgress("Preparing warranty start file...");
-
-    try {
-      const file = activationFile;
+      const file = importData.file;
       const fileName = file.name.toLowerCase();
+      const CHUNK_SIZE = 15000; // 15k rows per chunk to stay under 4.5MB limit
+      
+      console.log(`[Import Handler] Starting import of file: ${file.name}, size: ${file.size} bytes`);
+      
       let chunks: string[][] = [];
 
       if (fileName.endsWith(".csv")) {
+        console.log("[Import Handler] Processing CSV file...");
         // Read CSV text
         const text = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -161,24 +128,31 @@ export default function ONTDashboard() {
           reader.readAsText(file);
         });
 
-        // Split into lines (handling both LF and CRLF)
-        const lines = text.split(/\r?\n/).filter(line => line.trim() !== "");
-        if (lines.length === 0) {
+        // Split into lines
+        const allLines = text.split(/\r?\n/).filter(line => line.trim() !== "");
+        if (allLines.length === 0) {
           throw new Error("The uploaded CSV file is empty.");
         }
 
-        // Chunk lines (15,000 rows each is optimal and far below the 4.5MB Vercel limit)
-        const CHUNK_SIZE = 15000;
-        for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
-          chunks.push(lines.slice(i, i + CHUNK_SIZE));
+        // Keep header for column detection
+        const headerLine = allLines[0];
+        const dataLines = allLines.slice(1);
+
+        if (dataLines.length === 0) {
+          chunks.push([headerLine]);
+        } else {
+          for (let i = 0; i < dataLines.length; i += CHUNK_SIZE) {
+            chunks.push([headerLine, ...dataLines.slice(i, i + CHUNK_SIZE)]);
+          }
         }
-      } else if (fileName.endsWith(".xlsx") || fileName.endsWith(".xls")) {
-        setActivationProgress("Loading Excel parser...");
+        console.log(`[Import Handler] CSV split into ${chunks.length} chunks`);
+      } 
+      else if (fileName.endsWith(".xlsx") || fileName.endsWith(".xls")) {
+        console.log("[Import Handler] Processing Excel file...");
         
-        // Dynamically import SheetJS (xlsx) in the browser
+        // Dynamically import SheetJS
         const XLSX = await import("xlsx");
         
-        setActivationProgress("Reading Excel workbook...");
         const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = (ev) => resolve(ev.target?.result as ArrayBuffer);
@@ -198,6 +172,218 @@ export default function ONTDashboard() {
           throw new Error("Excel worksheet is empty.");
         }
 
+        // Convert to CSV format
+        const escapeCSVValue = (val: any): string => {
+          if (val === null || val === undefined) return "";
+          if (val instanceof Date) return val.toISOString();
+          const str = String(val);
+          if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+            return `"${str.replace(/"/g, '""')}"`;
+          }
+          return str;
+        };
+
+        const allLines = rows.map(row => row.map(escapeCSVValue).join(",")).filter(line => line.trim() !== "");
+
+        const headerLine = allLines[0];
+        const dataLines = allLines.slice(1);
+
+        if (dataLines.length === 0) {
+          chunks.push([headerLine]);
+        } else {
+          for (let i = 0; i < dataLines.length; i += CHUNK_SIZE) {
+            chunks.push([headerLine, ...dataLines.slice(i, i + CHUNK_SIZE)]);
+          }
+        }
+        console.log(`[Import Handler] Excel converted and split into ${chunks.length} chunks`);
+      } 
+      else {
+        throw new Error("Unsupported file format. Please upload CSV or XLSX.");
+      }
+
+      let totalInserted = 0;
+      let totalSkipped = 0;
+      let shipmentId: string | null = null;
+
+      // Upload chunks sequentially
+      for (let i = 0; i < chunks.length; i++) {
+        console.log(`[Import Handler] Uploading chunk ${i + 1}/${chunks.length}...`);
+        
+        const chunkLines = chunks[i];
+        const csvContent = chunkLines.join("\n");
+        const chunkBlob = new Blob([csvContent], { type: "text/csv" });
+        const chunkFile = new File([chunkBlob], `chunk_${i + 1}.csv`, { type: "text/csv" });
+
+        const formData = new FormData();
+        formData.append("file", chunkFile);
+        formData.append("model", importData.model);
+        formData.append("make", importData.make);
+        formData.append("deliveryDate", importData.deliveryDate);
+        if (shipmentId) {
+          formData.append("shipmentId", shipmentId); // Add to existing shipment on chunk 2+
+        }
+
+        const res = await fetch("/api/ont/import", {
+          method: "POST",
+          headers: { "x-user-username": localStorage.getItem("username") || "" },
+          body: formData,
+        });
+
+        const result = await res.json();
+        console.log(`[Import Handler] Chunk ${i + 1} response:`, result);
+        
+        if (!res.ok || !result.success) {
+          throw new Error(result.error || `Failed to process chunk ${i + 1} of ${chunks.length}`);
+        }
+
+        // On first chunk, capture shipmentId for subsequent chunks
+        if (i === 0) {
+          shipmentId = result.shipmentId;
+          console.log(`[Import Handler] Created shipment: ${shipmentId}`);
+        }
+
+        totalInserted += result.inserted || 0;
+        totalSkipped += result.skipped || 0;
+      }
+
+      setImportResult({
+        shipmentId: shipmentId || "imported",
+        inserted: totalInserted,
+        skipped: totalSkipped
+      });
+      fetchShipments();
+      console.log(`[Import Handler] Import complete: ${totalInserted} inserted, ${totalSkipped} skipped`);
+
+    } catch (error: any) {
+      console.error("[Import Handler Error]:", error);
+      alert(error.message || "An error occurred during import");
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const handleActivationUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activationFile) return;
+
+    setIsActivating(true);
+    setActivationError(null);
+    setActivationResult(null);
+    setActivationProgress("Preparing warranty start file...");
+
+    try {
+      const file = activationFile;
+      const fileName = file.name.toLowerCase();
+
+      let totalUpdated = 0;
+      let totalSkipped = 0;
+
+      if (fileName.endsWith(".csv")) {
+        setActivationProgress("Preparing CSV for upload...");
+
+        const text = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (ev) => resolve(ev.target?.result as string || "");
+          reader.onerror = () => reject(new Error("Failed to read CSV file."));
+          reader.readAsText(file);
+        });
+
+        const allLines = text.split(/\r?\n/).filter(line => line.trim() !== "");
+        if (allLines.length === 0) {
+          throw new Error("The uploaded CSV file is empty.");
+        }
+
+        // --- Find the actual header line ---
+        // Look through the first 20 lines to find one that contains serial & date aliases
+        const SERIAL_ALIASES = ["onu physical address", "physical address", "onu address", "serial number", "serial", "onu sn", "sn", "gpon sn", "onu physical", "physical"];
+        const CREATION_DATE_ALIASES = ["onu creation time", "creation time", "opening time", "activation time", "activation date", "warranty start time", "warranty start date", "onu creation time utc", "creation time utc", "activation time utc"];
+        
+        let headerLineIndex = -1;
+        for (let i = 0; i < Math.min(20, allLines.length); i++) {
+          const line = allLines[i].toLowerCase();
+          const hasSerial = SERIAL_ALIASES.some(alias => line.includes(alias));
+          const hasDate = CREATION_DATE_ALIASES.some(alias => line.includes(alias));
+          if (hasSerial && hasDate) {
+            headerLineIndex = i;
+            break;
+          }
+        }
+
+        if (headerLineIndex === -1) {
+          throw new Error("Could not detect header row containing Serial and Opening Time columns within the first 20 rows.");
+        }
+
+        const headerLine = allLines[headerLineIndex];
+        const dataLines = allLines.slice(headerLineIndex + 1);
+        
+        const CHUNK_SIZE = 15000;
+        let chunks: string[][] = [];
+
+        if (dataLines.length === 0) {
+           chunks.push([headerLine]);
+        } else {
+           for (let i = 0; i < dataLines.length; i += CHUNK_SIZE) {
+             chunks.push([headerLine, ...dataLines.slice(i, i + CHUNK_SIZE)]);
+           }
+        }
+
+        for (let i = 0; i < chunks.length; i++) {
+          setActivationProgress(`Processing batch ${i + 1} of ${chunks.length}...`);
+
+          const csvContent = chunks[i].join("\n");
+          const chunkBlob = new Blob([csvContent], { type: "text/csv" });
+          const chunkFile = new File([chunkBlob], `chunk_${i + 1}.csv`, { type: "text/csv" });
+
+          const formData = new FormData();
+          formData.append("file", chunkFile);
+
+          const res = await fetch("/api/ont/activate", {
+            method: "POST",
+            headers: { "x-user-username": localStorage.getItem("username") || "" },
+            body: formData,
+          });
+
+          // Handle HTML response error (e.g. 413 Payload Too Large)
+          const contentType = res.headers.get("content-type");
+          if (contentType && contentType.indexOf("application/json") === -1) {
+             throw new Error(`Server returned a non-JSON error (Status ${res.status}). Payload might be too large.`);
+          }
+
+          const result = await res.json();
+          if (!res.ok || !result.success) {
+            throw new Error(result.error || `Failed to process batch ${i + 1} of ${chunks.length}`);
+          }
+
+          totalUpdated += result.updated || 0;
+          totalSkipped += result.skipped || 0;
+        }
+
+      } else if (fileName.endsWith(".xlsx") || fileName.endsWith(".xls")) {
+        setActivationProgress("Loading Excel parser...");
+
+        // Dynamically import SheetJS (xlsx) in the browser
+        const XLSX = await import("xlsx");
+
+        setActivationProgress("Reading Excel workbook...");
+        const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (ev) => resolve(ev.target?.result as ArrayBuffer);
+          reader.onerror = () => reject(new Error("Failed to read Excel file."));
+          reader.readAsArrayBuffer(file);
+        });
+
+        const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
+        const sheetName = workbook.SheetNames[0];
+        if (!sheetName) {
+          throw new Error("Excel workbook contains no sheets.");
+        }
+
+        const worksheet = workbook.Sheets[sheetName];
+        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+        if (rows.length === 0) {
+          throw new Error("Excel worksheet is empty.");
+        }
+
         setActivationProgress("Formatting Excel data...");
         // Helper to escape CSV values correctly
         const escapeCSVValue = (val: any): string => {
@@ -211,50 +397,49 @@ export default function ONTDashboard() {
         };
 
         // Convert rows to CSV lines
-        const lines = rows.map(row => row.map(escapeCSVValue).join(",")).filter(line => line.trim() !== "");
+        const allLines = rows.map(row => row.map(escapeCSVValue).join(",")).filter(line => line.trim() !== "");
+        const headerLine = allLines[0];
+        const dataLines = allLines.slice(1);
 
-        // Chunk lines
+        // Chunk data rows (15,000 rows per chunk stays safely below Vercel's 4.5 MB limit)
         const CHUNK_SIZE = 15000;
-        for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
-          chunks.push(lines.slice(i, i + CHUNK_SIZE));
+        const chunks: string[][] = dataLines.length === 0
+          ? [[headerLine]]
+          : Array.from({ length: Math.ceil(dataLines.length / CHUNK_SIZE) }, (_, i) =>
+              [headerLine, ...dataLines.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE)]
+            );
+
+        for (let i = 0; i < chunks.length; i++) {
+          setActivationProgress(`Processing batch ${i + 1} of ${chunks.length}...`);
+
+          const csvContent = chunks[i].join("\n");
+          const chunkBlob = new Blob([csvContent], { type: "text/csv" });
+          const chunkFile = new File([chunkBlob], `chunk_${i + 1}.csv`, { type: "text/csv" });
+
+          const formData = new FormData();
+          formData.append("file", chunkFile);
+
+          const res = await fetch("/api/ont/activate", {
+            method: "POST",
+            headers: { "x-user-username": localStorage.getItem("username") || "" },
+            body: formData,
+          });
+
+          const result = await res.json();
+          if (!res.ok || !result.success) {
+            throw new Error(result.error || `Failed to process batch ${i + 1} of ${chunks.length}`);
+          }
+
+          totalUpdated += result.updated || 0;
+          totalSkipped += result.skipped || 0;
         }
       } else {
         throw new Error("Unsupported file format. Please upload a CSV or Excel (.xlsx/.xls) file.");
       }
 
-      let totalUpdated = 0;
-      let totalSkipped = 0;
-
-      // Upload CSV chunks sequentially
-      for (let i = 0; i < chunks.length; i++) {
-        setActivationProgress(`Processing batch ${i + 1} of ${chunks.length}...`);
-
-        const chunkLines = chunks[i];
-        const csvContent = chunkLines.join("\n");
-        const chunkBlob = new Blob([csvContent], { type: "text/csv" });
-        const chunkFile = new File([chunkBlob], `chunk_${i + 1}.csv`, { type: "text/csv" });
-
-        const formData = new FormData();
-        formData.append("file", chunkFile);
-
-        const res = await fetch("/api/ont/activate", {
-          method: "POST",
-          headers: { "x-user-username": localStorage.getItem("username") || "" },
-          body: formData,
-        });
-
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          throw new Error(result.error || `Failed to process batch ${i + 1} of ${chunks.length}`);
-        }
-
-        totalUpdated += result.updated || 0;
-        totalSkipped += result.skipped || 0;
-      }
-
       setActivationResult({
         updated: totalUpdated,
-        skipped: totalSkipped
+        skipped: totalSkipped,
       });
       fetchShipments(); // Refresh UI
 

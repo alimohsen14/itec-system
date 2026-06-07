@@ -6,22 +6,43 @@ import * as XLSX from "xlsx";
 import { bulkCreateONTs } from "@/lib/services/ontService";
 import { requireAuth } from "@/lib/middleware/auth";
 
+// Allow larger payloads and longer execution time for file imports
+export const dynamic = "force-dynamic";
+export const maxDuration = 60; // Max execution duration in seconds for serverless functions on Vercel
+
 /**
  * POST /api/ont/import
  * Handles CSV/XLSX imports for ONT module
  */
 export async function POST(request: NextRequest) {
+  console.log("[ONT Import] ===== REQUEST RECEIVED =====");
+  console.log("[ONT Import] URL:", request.url);
+  console.log("[ONT Import] Method:", request.method);
+
   const auth = await requireAuth(request);
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
+    console.log("[ONT Import] Auth passed, connecting to DB...");
     await connectDB();
+    console.log("[ONT Import] DB connected");
 
+    console.log("[ONT Import] Parsing FormData...");
     const formData = await request.formData();
     const file = formData.get("file") as File;
     const model = formData.get("model") as string;
     const make = formData.get("make") as string;
     const deliveryDateStr = formData.get("deliveryDate") as string;
+    const existingShipmentId = formData.get("shipmentId") as string | null;
+
+    console.log("[ONT Import] FormData parsed successfully");
+    console.log("[ONT Import] File name:", file?.name);
+    console.log("[ONT Import] File size:", file?.size, "bytes");
+    console.log("[ONT Import] File type:", file?.type);
+    console.log("[ONT Import] Model:", model);
+    console.log("[ONT Import] Make:", make);
+    console.log("[ONT Import] DeliveryDate:", deliveryDateStr);
+    console.log("[ONT Import] Existing Shipment ID:", existingShipmentId || "none (new shipment)");
 
     if (!file || !model || !make || !deliveryDateStr) {
       return NextResponse.json(
@@ -114,25 +135,54 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    console.log(`[ONT Import] Final Extraction Count: ${serials.length}. Calling service...`);
+    console.log(`[ONT Import] ===== CALLING SERVICE =====`);
+    console.log(`[ONT Import] Final Extraction Count: ${serials.length}`);
+    console.log(`[ONT Import] Calling bulkCreateONTs with ${serials.length} serials...`);
 
     // Use service for bulk creation (handles batching and duplicates)
     const result = await bulkCreateONTs({
       serials,
       model,
       make,
-      deliveryDate
+      deliveryDate,
+      existingShipmentId: existingShipmentId || undefined
     });
 
+    console.log("[ONT Import] ===== SERVICE COMPLETED =====");
     console.log("[ONT Import] Service result:", result);
+    console.log(`[ONT Import] Import result - inserted: ${result.inserted}, skipped: ${result.skipped}, total: ${result.totalProcessed}`);
 
     return NextResponse.json(result, { status: 201 });
 
   } catch (error: any) {
-    console.error("[ONT Import Error]:", error);
+    console.error("[ONT Import] ===== ERROR CAUGHT =====");
+    console.error("[ONT Import] Error Type:", error?.constructor?.name);
+    console.error("[ONT Import] Error Message:", error?.message);
+    console.error("[ONT Import] Error Code:", error?.code);
+    console.error("[ONT Import] Error Status:", error?.status);
+    console.error("[ONT Import] Full Error Object:", error);
+    if (error?.stack) {
+      console.error("[ONT Import] Stack Trace:", error.stack);
+    }
+    
+    // Return actual error message for debugging
+    const errorMessage = error?.message || "Unknown error occurred during import";
+    const statusCode = error?.status || 500;
+    
+    console.error("[ONT Import] Responding with status:", statusCode, "message:", errorMessage);
+    
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to import ONTs" },
-      { status: 500 }
+      { 
+        success: false, 
+        error: errorMessage,
+        // Temporarily include details for debugging
+        details: {
+          type: error?.constructor?.name,
+          code: error?.code,
+          fullError: process.env.NODE_ENV === 'development' ? error : undefined
+        }
+      },
+      { status: statusCode }
     );
   }
 }

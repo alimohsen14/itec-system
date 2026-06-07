@@ -39,13 +39,13 @@ async function cleanupModels() {
 
   try {
     await connectDB();
-    
+
     // Convert to lowercase to match the DB format
     const allowedNames = ALLOWED_MODELS.map(m => m.toLowerCase());
-    
+
     // Find models that are NOT in the allowed list
     const modelsToDelete = await MeterModel.find({ name: { $nin: allowedNames } });
-    
+
     if (modelsToDelete.length === 0) {
       console.log("✅ No extra models found. The database is already clean.");
     } else {
