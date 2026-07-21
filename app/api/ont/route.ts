@@ -27,11 +27,21 @@ export async function GET(request: NextRequest) {
     const page = parseInt(searchParams.get("page") || "1");
     const limit = parseInt(searchParams.get("limit") || "50");
     const search = searchParams.get("search") || undefined;
+    const createdDateFrom = searchParams.get("createdDateFrom") || undefined;
+    const createdDateTo = searchParams.get("createdDateTo") || undefined;
+    const warrantyExpiryFrom = searchParams.get("warrantyExpiryFrom") || undefined;
+    const warrantyExpiryTo = searchParams.get("warrantyExpiryTo") || undefined;
+    const warrantyStatus = searchParams.get("warrantyStatus") || undefined;
 
     const result = await getONTsByShipment(shipmentId, {
       page,
       limit,
       search,
+      createdDateFrom,
+      createdDateTo,
+      warrantyExpiryFrom,
+      warrantyExpiryTo,
+      warrantyStatus,
     });
 
     return NextResponse.json(result, { status: 200 });

@@ -63,26 +63,35 @@ export async function POST(request: NextRequest) {
     if (fileName.endsWith(".csv")) {
       console.log("[ONT Import] Detected CSV format");
       const nodeStream = Readable.fromWeb(file.stream() as any);
-      // We don't use headers because we need "Column AH" (index based)
       const parser = nodeStream.pipe(csvParser({ headers: false }));
-      
+
+      let detectedSerialIndex: number | null = null;
+      let headerRowValues: string[] = [];
+
       for await (const row of parser) {
         rowCount++;
-        // Log first row to see structure
+        const rowValues = Array.isArray(row) ? row : Object.values(row);
+        const normalizedRowValues = rowValues.map((value: any) => value !== undefined && value !== null ? String(value).trim() : "");
+
         if (rowCount === 1) {
-          console.log("[ONT Import] CSV First Row Keys:", Object.keys(row));
-          console.log("[ONT Import] CSV First Row Values:", Object.values(row).slice(0, 40));
-          console.log("[ONT Import] CSV First Row AH (index 33):", row[33]);
-        }
-        
-        // AH is column 34 (index 33)
-        const sn = row[33]; 
-        if (sn && String(sn).trim()) {
-          serials.push(String(sn).trim());
+          headerRowValues = normalizedRowValues;
+          console.log("[ONT Import] CSV First Row Values:", normalizedRowValues.slice(0, 60));
+          const serialHeaderIndex = normalizedRowValues.findIndex((value: string) => /serial/i.test(value));
+          detectedSerialIndex = serialHeaderIndex >= 0 ? serialHeaderIndex : null;
+          console.log("[ONT Import] CSV Detected Serial Header Index:", detectedSerialIndex);
         }
 
-        if (serials.length <= 10 && sn) {
-          console.log(`[ONT Import] CSV Row ${rowCount} Extracted Serial:`, sn);
+        const snValue = detectedSerialIndex !== null && normalizedRowValues[detectedSerialIndex] !== undefined
+          ? normalizedRowValues[detectedSerialIndex]
+          : normalizedRowValues[33];
+
+        const normalizedSn = snValue !== undefined && snValue !== null ? String(snValue).trim() : "";
+        if (normalizedSn) {
+          serials.push(normalizedSn);
+        }
+
+        if (serials.length <= 10 && normalizedSn) {
+          console.log(`[ONT Import] CSV Row ${rowCount} Extracted Serial:`, normalizedSn);
         }
       }
       console.log(`[ONT Import] CSV Parsing Complete. Total Rows: ${rowCount}, Extracted Serials: ${serials.length}`);
@@ -95,25 +104,36 @@ export async function POST(request: NextRequest) {
       const sheetName = workbook.SheetNames[0];
       const worksheet = workbook.Sheets[sheetName];
       
-      // Convert to json with header: 1 to get array of arrays (index based)
-      const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+      const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" }) as any[][];
       rowCount = rows.length;
       console.log(`[ONT Import] Excel Total Rows Found: ${rowCount}`);
 
       if (rowCount > 0) {
-        console.log("[ONT Import] Excel First Row (Header?) Sample:", rows[0].slice(0, 40));
+        console.log("[ONT Import] Excel First Row (Header?) Sample:", rows[0].slice(0, 60));
         if (rowCount > 1) {
-          console.log("[ONT Import] Excel Second Row (Data?) Sample:", rows[1].slice(0, 40));
+          console.log("[ONT Import] Excel Second Row (Data?) Sample:", rows[1].slice(0, 60));
         }
+      }
+
+      let detectedSerialIndex: number | null = null;
+      if (rows[0] && rows[0].length > 0) {
+        const normalizedHeaderRow = rows[0].map((value: any) => value !== undefined && value !== null ? String(value).trim() : "");
+        detectedSerialIndex = normalizedHeaderRow.findIndex((value: string) => /serial/i.test(value));
+        console.log("[ONT Import] Excel Detected Serial Header Index:", detectedSerialIndex);
       }
       
       for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const sn = row[33]; // AH is index 33
-        if (sn && String(sn).trim()) {
-          serials.push(String(sn).trim());
+        const row = rows[i] || [];
+        const normalizedRow = row.map((value: any) => value !== undefined && value !== null ? String(value).trim() : "");
+        const snValue = detectedSerialIndex !== null && normalizedRow[detectedSerialIndex] !== undefined
+          ? normalizedRow[detectedSerialIndex]
+          : normalizedRow[33];
+        const normalizedSn = snValue !== undefined && snValue !== null ? String(snValue).trim() : "";
+
+        if (normalizedSn) {
+          serials.push(normalizedSn);
           if (serials.length <= 10) {
-            console.log(`[ONT Import] Excel Row ${i + 1} Extracted Serial:`, sn);
+            console.log(`[ONT Import] Excel Row ${i + 1} Extracted Serial:`, normalizedSn);
           }
         }
       }

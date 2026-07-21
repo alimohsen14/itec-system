@@ -38,6 +38,11 @@ export default function ShipmentDetails() {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(50);
   const [search, setSearch] = useState("");
+  const [createdDateFrom, setCreatedDateFrom] = useState("");
+  const [createdDateTo, setCreatedDateTo] = useState("");
+  const [warrantyExpiryFrom, setWarrantyExpiryFrom] = useState("");
+  const [warrantyExpiryTo, setWarrantyExpiryTo] = useState("");
+  const [warrantyStatus, setWarrantyStatus] = useState("all");
 
   // Debugging
   useEffect(() => {
@@ -98,6 +103,11 @@ export default function ShipmentDetails() {
         page: page.toString(),
         limit: limit.toString(),
         ...(search && { search }),
+        ...(createdDateFrom && { createdDateFrom }),
+        ...(createdDateTo && { createdDateTo }),
+        ...(warrantyExpiryFrom && { warrantyExpiryFrom }),
+        ...(warrantyExpiryTo && { warrantyExpiryTo }),
+        ...(warrantyStatus && warrantyStatus !== "all" ? { warrantyStatus } : {}),
       });
 
       const res = await fetch(`/api/ont?${queryParams}`, {
@@ -119,7 +129,7 @@ export default function ShipmentDetails() {
     } finally {
       setLoading(false);
     }
-  }, [isAuthorized, id, page, limit, search]);
+  }, [isAuthorized, id, page, limit, search, createdDateFrom, createdDateTo, warrantyExpiryFrom, warrantyExpiryTo, warrantyStatus]);
 
   useEffect(() => {
     fetchShipment();
@@ -229,36 +239,89 @@ export default function ShipmentDetails() {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10">
         {/* Search & Pagination Settings Bar */}
-        <div className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm mb-8 flex flex-col md:flex-row items-center justify-between gap-6">
-          <div className="relative w-full md:max-w-md">
-            <span className="absolute inset-y-0 left-0 pl-4 flex items-center text-gray-400">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-              </svg>
-            </span>
-            <input
-              type="text"
-              placeholder="Search serial number..."
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              className="w-full pl-12 pr-6 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all shadow-inner"
-            />
+        <div className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm mb-8 flex flex-col gap-6">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+            <div className="relative w-full lg:max-w-md">
+              <span className="absolute inset-y-0 left-0 pl-4 flex items-center text-gray-400">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+              </span>
+              <input
+                type="text"
+                placeholder="Search serial number..."
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                className="w-full pl-12 pr-6 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all shadow-inner"
+              />
+            </div>
+
+            <div className="flex items-center gap-4 text-xs font-black text-gray-400 bg-gray-50 px-6 py-3 rounded-2xl uppercase tracking-widest">
+              <span>Show</span>
+              <select
+                value={limit}
+                onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }}
+                className="bg-transparent text-gray-900 outline-none font-black cursor-pointer"
+              >
+                <option value={10}>10</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={200}>200</option>
+              </select>
+              <div className="w-px h-4 bg-gray-200 mx-2"></div>
+              <span>Units: {totalCount.toLocaleString()}</span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs font-black text-gray-400 bg-gray-50 px-6 py-3 rounded-2xl uppercase tracking-widest">
-            <span>Show</span>
-            <select
-              value={limit}
-              onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }}
-              className="bg-transparent text-gray-900 outline-none font-black cursor-pointer"
-            >
-              <option value={10}>10</option>
-              <option value={50}>50</option>
-              <option value={100}>100</option>
-              <option value={200}>200</option>
-            </select>
-            <div className="w-px h-4 bg-gray-200 mx-2"></div>
-            <span>Units: {totalCount.toLocaleString()}</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="flex flex-col gap-2">
+              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Created From</label>
+              <input
+                type="date"
+                value={createdDateFrom}
+                onChange={(e) => { setCreatedDateFrom(e.target.value); setPage(1); }}
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Created To</label>
+              <input
+                type="date"
+                value={createdDateTo}
+                onChange={(e) => { setCreatedDateTo(e.target.value); setPage(1); }}
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Warranty Expiry From</label>
+              <input
+                type="date"
+                value={warrantyExpiryFrom}
+                onChange={(e) => { setWarrantyExpiryFrom(e.target.value); setPage(1); }}
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Warranty Expiry To</label>
+              <input
+                type="date"
+                value={warrantyExpiryTo}
+                onChange={(e) => { setWarrantyExpiryTo(e.target.value); setPage(1); }}
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+              />
+            </div>
+            <div className="flex flex-col gap-2 md:col-span-2 xl:col-span-1">
+              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Warranty Status</label>
+              <select
+                value={warrantyStatus}
+                onChange={(e) => { setWarrantyStatus(e.target.value); setPage(1); }}
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+              >
+                <option value="all">All</option>
+                <option value="active">Warranty Active</option>
+                <option value="expired">Warranty Expired</option>
+              </select>
+            </div>
           </div>
         </div>
 

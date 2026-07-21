@@ -11,6 +11,7 @@
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "csv-parser": "^3.2.1",
+    "date-fns": "^2.30.0",
     "mongoose": "^9.6.1",
     "next": "16.2.4",
     "react": "19.2.4",

@@ -167,23 +167,19 @@ export default function ONTDashboard() {
         }
         
         const worksheet = workbook.Sheets[sheetName];
-        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" }) as any[][];
         if (rows.length === 0) {
           throw new Error("Excel worksheet is empty.");
         }
 
-        // Convert to CSV format
-        const escapeCSVValue = (val: any): string => {
-          if (val === null || val === undefined) return "";
-          if (val instanceof Date) return val.toISOString();
-          const str = String(val);
-          if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
-            return `"${str.replace(/"/g, '""')}"`;
-          }
-          return str;
-        };
+        // Convert to CSV while preserving the original worksheet column positions.
+        const csvContent = XLSX.utils.sheet_to_csv(worksheet, {
+          FS: ",",
+          RS: "\n",
+          blankrows: false,
+        });
 
-        const allLines = rows.map(row => row.map(escapeCSVValue).join(",")).filter(line => line.trim() !== "");
+        const allLines = csvContent.split(/\r?\n/).filter(line => line.trim() !== "");
 
         const headerLine = allLines[0];
         const dataLines = allLines.slice(1);
@@ -293,28 +289,16 @@ export default function ONTDashboard() {
           throw new Error("The uploaded CSV file is empty.");
         }
 
-        // --- Find the actual header line ---
-        // Look through the first 20 lines to find one that contains serial & date aliases
-        const SERIAL_ALIASES = ["onu physical address", "physical address", "onu address", "serial number", "serial", "onu sn", "sn", "gpon sn", "onu physical", "physical"];
-        const CREATION_DATE_ALIASES = ["onu creation time", "creation time", "opening time", "activation time", "activation date", "warranty start time", "warranty start date", "onu creation time utc", "creation time utc", "activation time utc"];
-        
-        let headerLineIndex = -1;
-        for (let i = 0; i < Math.min(20, allLines.length); i++) {
-          const line = allLines[i].toLowerCase();
-          const hasSerial = SERIAL_ALIASES.some(alias => line.includes(alias));
-          const hasDate = CREATION_DATE_ALIASES.some(alias => line.includes(alias));
-          if (hasSerial && hasDate) {
-            headerLineIndex = i;
-            break;
-          }
+        const headerLine = allLines[0];
+        const headerColumns = headerLine.split(",");
+        const headerSerial = headerColumns[0]?.trim().replace(/^"|"$/g, "").toLowerCase();
+        const headerDate = headerColumns[1]?.trim().replace(/^"|"$/g, "").toLowerCase();
+
+        if (headerSerial !== "onu physical address" || headerDate !== "onu creation time") {
+          throw new Error("CSV upload must use the fixed template: Column A = 'ONU Physical Address' and Column B = 'ONU Creation Time'.");
         }
 
-        if (headerLineIndex === -1) {
-          throw new Error("Could not detect header row containing Serial and Opening Time columns within the first 20 rows.");
-        }
-
-        const headerLine = allLines[headerLineIndex];
-        const dataLines = allLines.slice(headerLineIndex + 1);
+        const dataLines = allLines.slice(1);
         
         const CHUNK_SIZE = 15000;
         let chunks: string[][] = [];
@@ -379,13 +363,13 @@ export default function ONTDashboard() {
         }
 
         const worksheet = workbook.Sheets[sheetName];
-        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" }) as any[][];
         if (rows.length === 0) {
           throw new Error("Excel worksheet is empty.");
         }
 
         setActivationProgress("Formatting Excel data...");
-        // Helper to escape CSV values correctly
+
         const escapeCSVValue = (val: any): string => {
           if (val === null || val === undefined) return "";
           if (val instanceof Date) return val.toISOString();
@@ -396,8 +380,18 @@ export default function ONTDashboard() {
           return str;
         };
 
-        // Convert rows to CSV lines
-        const allLines = rows.map(row => row.map(escapeCSVValue).join(",")).filter(line => line.trim() !== "");
+        const fixedRows = rows.map(row => [row[0] ?? "", row[1] ?? ""]);
+        const headerRow = fixedRows[0];
+        if (
+          String(headerRow[0] || "").trim().toLowerCase() !== "onu physical address" ||
+          String(headerRow[1] || "").trim().toLowerCase() !== "onu creation time"
+        ) {
+          throw new Error("Excel file does not match the fixed activation template. Column A must be 'ONU Physical Address' and column B must be 'ONU Creation Time'.");
+        }
+
+        const allLines = fixedRows
+          .map(row => row.map(escapeCSVValue).join(","))
+          .filter(line => line.trim() !== "");
         const headerLine = allLines[0];
         const dataLines = allLines.slice(1);
 

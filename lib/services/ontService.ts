@@ -11,6 +11,15 @@ export interface GetAllShipmentsParams extends PaginationParams {
   search?: string;
 }
 
+export interface GetONTsByShipmentParams extends PaginationParams {
+  search?: string;
+  createdDateFrom?: string;
+  createdDateTo?: string;
+  warrantyExpiryFrom?: string;
+  warrantyExpiryTo?: string;
+  warrantyStatus?: string;
+}
+
 export interface ImportONTParams {
   serials: string[];
   model: string;
@@ -72,7 +81,7 @@ export async function getShipmentById(id: string) {
 /**
  * Get ONTs belonging to a specific shipment
  */
-export async function getONTsByShipment(shipmentId: string, params: PaginationParams & { search?: string }) {
+export async function getONTsByShipment(shipmentId: string, params: GetONTsByShipmentParams) {
   if (!Types.ObjectId.isValid(shipmentId)) {
     throw new Error("Invalid shipment ID");
   }
@@ -88,17 +97,66 @@ export async function getONTsByShipment(shipmentId: string, params: PaginationPa
   }
 
   try {
-    console.log(`[getONTsByShipment] Querying for shipmentId: ${shipmentId}, search: ${params.search || 'none'}`);
-    const [data, totalCount] = await Promise.all([
-      ONT.find(query)
-        .sort({ serialNumber: 1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      ONT.countDocuments(query),
-    ]);
+    console.log(`[getONTsByShipment] Querying for shipmentId: ${shipmentId}, search: ${params.search || 'none'}, createdDateFrom: ${params.createdDateFrom || 'none'}, createdDateTo: ${params.createdDateTo || 'none'}, warrantyExpiryFrom: ${params.warrantyExpiryFrom || 'none'}, warrantyExpiryTo: ${params.warrantyExpiryTo || 'none'}, warrantyStatus: ${params.warrantyStatus || 'none'}`);
 
-    console.log(`[getONTsByShipment] Found ${totalCount} records.`);
+    const allData = await ONT.find(query)
+      .sort({ serialNumber: 1 })
+      .populate("shipmentId")
+      .lean();
+
+    let filteredData = allData;
+
+    if (params.createdDateFrom || params.createdDateTo) {
+      const fromDate = params.createdDateFrom ? new Date(`${params.createdDateFrom}T00:00:00`) : null;
+      const toDate = params.createdDateTo ? new Date(`${params.createdDateTo}T23:59:59.999`) : null;
+
+      filteredData = filteredData.filter((ont: any) => {
+        const createdAt = ont.createdAt ? new Date(ont.createdAt) : null;
+        if (!createdAt) return false;
+        if (fromDate && createdAt < fromDate) return false;
+        if (toDate && createdAt > toDate) return false;
+        return true;
+      });
+    }
+
+    if (params.warrantyExpiryFrom || params.warrantyExpiryTo) {
+      const fromDate = params.warrantyExpiryFrom ? new Date(`${params.warrantyExpiryFrom}T00:00:00`) : null;
+      const toDate = params.warrantyExpiryTo ? new Date(`${params.warrantyExpiryTo}T23:59:59.999`) : null;
+
+      filteredData = filteredData.filter((ont: any) => {
+        const warrantyExpiry = ont.warrantyExpiry ? new Date(ont.warrantyExpiry) : null;
+        if (!warrantyExpiry) return false;
+        if (fromDate && warrantyExpiry < fromDate) return false;
+        if (toDate && warrantyExpiry > toDate) return false;
+        return true;
+      });
+    }
+
+    if (params.warrantyStatus && params.warrantyStatus !== "all") {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      filteredData = filteredData.filter((ont: any) => {
+        if (!ont.warrantyExpiry) return false;
+        const warrantyExpiry = new Date(ont.warrantyExpiry);
+        warrantyExpiry.setHours(0, 0, 0, 0);
+
+        if (params.warrantyStatus === "expired") {
+          return warrantyExpiry < today;
+        }
+
+        if (params.warrantyStatus === "active") {
+          return warrantyExpiry >= today;
+        }
+
+        return true;
+      });
+    }
+
+    const totalCount = filteredData.length;
+    const data = filteredData.slice(skip, skip + limit);
+
+    console.log(`[getONTsByShipment] Found ${totalCount} records after filtering.`);
 
     return {
       success: true,
@@ -306,26 +364,6 @@ export async function activateONTs(activations: ActivationData[]) {
       }
 
       const existingActivationDate = ont.activationDate ? new Date(ont.activationDate) : null;
-
-      // TEMPORARY RECOVERY FOR 2001 CORRUPTED ONTs
-      if (existingActivationDate && existingActivationDate.getFullYear() === 2001) {
-        const recoveryWarrantyExpiry = new Date(openingTime);
-        recoveryWarrantyExpiry.setMonth(recoveryWarrantyExpiry.getMonth() + 24);
-
-        bulkOps.push({
-          updateOne: {
-            filter: { _id: ont._id },
-            update: {
-              $set: {
-                activationDate: openingTime,
-                warrantyExpiry: recoveryWarrantyExpiry,
-                isActivationLocked: true, // Lock it now that it's recovered
-              }
-            }
-          }
-        });
-        continue;
-      }
 
       const isStillDefaultActivation = !existingActivationDate || existingActivationDate.getTime() === defaultActivationDate.getTime();
 

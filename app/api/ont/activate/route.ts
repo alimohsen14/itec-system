@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import csvParser from "csv-parser";
 import { Readable } from "stream";
 import * as XLSX from "xlsx";
+import { parseISO, parse, isValid } from "date-fns";
 import { activateONTs, type ActivationData } from "@/lib/services/ontService";
 import { requireAuth } from "@/lib/middleware/auth";
 
@@ -10,31 +11,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60; // Max execution duration in seconds for serverless functions on Vercel
 
 // --- Column Header Aliases and Standardized Normalization ---
-const SERIAL_ALIASES = [
-  "onu physical address",
-  "physical address",
-  "onu address",
-  "serial number",
-  "serial",
-  "onu sn",
-  "sn",
-  "gpon sn",
-  "onu physical",
-  "physical"
-];
-
-const CREATION_DATE_ALIASES = [
-  "onu creation time",
-  "creation time",
-  "opening time",
-  "activation time",
-  "activation date",
-  "warranty start time",
-  "warranty start date",
-  "onu creation time utc",
-  "creation time utc",
-  "activation time utc"
-];
+const EXPECTED_SERIAL_HEADER = "onu physical address";
+const EXPECTED_DATE_HEADER = "onu creation time";
 
 const normalizeHeader = (header: string): string => {
   if (!header) return "";
@@ -43,6 +21,10 @@ const normalizeHeader = (header: string): string => {
     .toLowerCase()
     .replace(/\s+/g, " ")
     .replace(/[^a-z0-9 ]/g, "");
+};
+
+const isFixedTemplateHeader = (value: string, expected: string): boolean => {
+  return normalizeHeader(value) === expected;
 };
 
 /**
@@ -60,50 +42,46 @@ const normalizeSerial = (val: any): string | null => {
   return s.length > 0 ? s : null;
 };
 
+// parseActivationDate accepts Huawei export values and treats slash-separated dates
+// as DD/MM/YYYY or DD/MM/YYYY HH:mm, not US-style MM/DD/YYYY. It also accepts
+// ISO 8601 strings, JS Date objects, and Excel serial date numbers.
+const parseActivationDate = (val: any): Date | null => {
+  if (val === null || val === undefined) return null;
 
-const parseFlexibleDate = (val: any): Date | null => {
-  if (!val) return null;
+  const normalizeToLocalDate = (date: Date): Date =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate());
 
-  // Helper: return midnight local time for a given Y/M(0-based)/D
-  const midnight = (y: number, m: number, d: number): Date | null => {
-    const dt = new Date(y, m, d);
-    return isNaN(dt.getTime()) ? null : dt;
-  };
-
-  // 1. JS Date object — keep only the calendar date
   if (val instanceof Date) {
-    if (isNaN(val.getTime())) {
-      console.warn("[parseFlexibleDate] Invalid Date object received:", val);
-      return null;
-    }
-    return midnight(val.getFullYear(), val.getMonth(), val.getDate());
+    if (!isValid(val)) return null;
+    return normalizeToLocalDate(val);
   }
 
-  // 2. Excel serial number (e.g. 44927 → 2023-01-01)
-  //    Valid range: 1 (1900-01-01) … 2958465 (9999-12-31)
-  if (typeof val === "number" || (typeof val === "string" && /^\d+(\.\d+)?$/.test(String(val).trim()))) {
-    const num = typeof val === "number" ? val : parseFloat(val);
+  const stringValue = typeof val === "string" ? val.trim() : "";
+  if (typeof val === "number" || /^\d+(\.\d+)?$/.test(stringValue)) {
+    const num = typeof val === "number" ? val : parseFloat(stringValue);
     if (Number.isFinite(num) && num >= 1 && num <= 2958465) {
       const utc = new Date((num - 25569) * 86400 * 1000);
-      if (!isNaN(utc.getTime())) {
-        return midnight(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+      if (isValid(utc)) {
+        return normalizeToLocalDate(new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()));
       }
     }
   }
 
-  const str = String(val).trim();
-  if (!str) return null;
+  if (!stringValue) return null;
 
-  // 3. YYYY[-/]MM[-/]DD  — time portion (if any) is intentionally ignored
-  //    Accepts: 2022-02-08  |  2022/02/08  |  2022-02-08 16:10:14  |  2022/02/08 16:10:14
-  const isoMatch = str.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
-  if (isoMatch) {
-    const d = midnight(+isoMatch[1], +isoMatch[2] - 1, +isoMatch[3]);
-    if (d) return d;
+  const isoDate = parseISO(stringValue);
+  if (isValid(isoDate)) {
+    return normalizeToLocalDate(isoDate);
   }
 
-  // Nothing worked — log the original value so it appears in server logs
-  console.warn("[parseFlexibleDate] Could not parse date value:", JSON.stringify(val));
+  const slashFormats = ["d/M/yyyy H:mm", "d/M/yyyy HH:mm", "d/M/yyyy"];
+  for (const formatStr of slashFormats) {
+    const parsed = parse(stringValue, formatStr, new Date());
+    if (isValid(parsed)) {
+      return normalizeToLocalDate(parsed);
+    }
+  }
+
   return null;
 };
 
@@ -132,6 +110,7 @@ export async function POST(request: NextRequest) {
     const fileName = file.name.toLowerCase();
     let activations: ActivationData[] = [];
     let rowCount = 0;
+    const parseErrors: Array<{ row: number; rawSerial: string; rawDate: any; reason: string }> = [];
 
     // --- Process CSV File ---
     if (fileName.endsWith(".csv")) {
@@ -140,88 +119,69 @@ export async function POST(request: NextRequest) {
       const nodeStream = Readable.fromWeb(file.stream() as any);
       const parser = nodeStream.pipe(csvParser({ headers: false }));
 
-      let serialIndex = -1;
-      let dateIndex = -1;
-      let headersDetected = false;
-      let headerRowIndex = -1;
-      let lastScannedHeaders: string[] = []; // track last scanned row for diagnostics
+      let rowNumber = 0;
+      let headerValidated = false;
 
       try {
         for await (const row of parser) {
-          rowCount++;
+          rowNumber++;
           const cells = Array.isArray(row) ? row : Object.values(row);
 
-          // Scan rows until headers are detected (limit to first 20 rows)
-          if (!headersDetected) {
-            if (rowCount > 20) {
+          if (rowNumber === 1) {
+            const headerSerial = String(cells[0] || "").trim();
+            const headerDate = String(cells[1] || "").trim();
+
+            if (
+              !isFixedTemplateHeader(headerSerial, EXPECTED_SERIAL_HEADER) ||
+              !isFixedTemplateHeader(headerDate, EXPECTED_DATE_HEADER)
+            ) {
               return NextResponse.json(
                 {
                   success: false,
-                  error: `No supported serial/date column was found. Detected headers: [${lastScannedHeaders.join(", ")}]`
+                  error: `CSV upload does not match the fixed template. Expected columns A/B to contain '${EXPECTED_SERIAL_HEADER}' and '${EXPECTED_DATE_HEADER}'.`
                 },
                 { status: 400 }
               );
             }
 
-            let tempSerialIndex = -1;
-            let tempDateIndex = -1;
-            const normalizedHeaders = [];
-
-            for (let colIdx = 0; colIdx < cells.length; colIdx++) {
-              const val = String(cells[colIdx] || "").trim();
-              const normalized = normalizeHeader(val);
-              normalizedHeaders.push(normalized);
-              
-              if (SERIAL_ALIASES.includes(normalized) && tempSerialIndex === -1) {
-                tempSerialIndex = colIdx;
-              }
-              if (CREATION_DATE_ALIASES.includes(normalized) && tempDateIndex === -1) {
-                tempDateIndex = colIdx;
-              }
-            }
-
-            // Always update so the last scanned row is available for the error message
-            lastScannedHeaders = normalizedHeaders.filter(h => h.length > 0);
-
-            if (tempSerialIndex !== -1 && tempDateIndex !== -1) {
-              serialIndex = tempSerialIndex;
-              dateIndex = tempDateIndex;
-              headerRowIndex = rowCount;
-              headersDetected = true;
-              
-              console.log("[ONT Activation API CSV] DETECTED HEADER ROW INDEX:", headerRowIndex);
-              console.log("[ONT Activation API CSV] RAW HEADER ROW:", cells);
-              console.log("[ONT Activation API CSV] NORMALIZED HEADERS:", normalizedHeaders);
-              console.log(`[ONT Activation API CSV] Dynamic Header Match - SERIAL COLUMN INDEX: ${serialIndex}, DATE COLUMN INDEX: ${dateIndex}`);
-              
-              continue; // Skip the header row itself
-            }
-
-            if (rowCount === 20) {
-              return NextResponse.json(
-                {
-                  success: false,
-                  error: `No supported serial/date column was found. Detected headers: [${lastScannedHeaders.join(", ")}]`
-                },
-                { status: 400 }
-              );
-            }
-
-            continue; // Ignore rows above the detected header row
+            headerValidated = true;
+            continue;
           }
 
-          const serial = normalizeSerial(cells[serialIndex]);
-          const dateStr = cells[dateIndex];
-          const openingTime = parseFlexibleDate(dateStr);
+          if (!headerValidated) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: "CSV upload missing the fixed template header row in columns A/B."
+              },
+              { status: 400 }
+            );
+          }
 
-          if (serial && openingTime) {
-            activations.push({
-              serial,
-              openingTime
+          const serial = normalizeSerial(cells[0]);
+          const openingTime = parseActivationDate(cells[1]);
+
+          if (!serial) {
+            parseErrors.push({
+              row: rowNumber,
+              rawSerial: String(cells[0] || ""),
+              rawDate: cells[1],
+              reason: "Serial number missing or invalid"
             });
-          } else if (activations.length === 0 && rowCount <= headerRowIndex + 6) {
-            console.warn(`[ONT Activation API CSV] Row ${rowCount}: skipped. Raw serial:`, JSON.stringify(cells[serialIndex]), "| Raw date:", JSON.stringify(cells[dateIndex]));
+            continue;
           }
+
+          if (!openingTime) {
+            parseErrors.push({
+              row: rowNumber,
+              rawSerial: serial,
+              rawDate: cells[1],
+              reason: "Could not parse 'ONU Creation Time'. Expected DD/MM/YYYY, DD/MM/YYYY HH:mm, ISO 8601, Excel serial, or Date object."
+            });
+            continue;
+          }
+
+          activations.push({ serial, openingTime });
         }
       } catch (streamError: any) {
         console.error("[ONT Activation API] CSV Stream Parsing Error:", streamError);
@@ -234,6 +194,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      rowCount = rowNumber;
       console.log(`[ONT Activation API] CSV Parsing Complete. Total Rows: ${rowCount}, Valid Activations: ${activations.length}`);
     } 
     // --- Process XLSX / XLS File ---
@@ -269,86 +230,60 @@ export async function POST(request: NextRequest) {
       }
 
       const worksheet = workbook.Sheets[sheetName];
-      const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
-      rowCount = rows.length;
-
-      let serialIndex = -1;
-      let dateIndex = -1;
-      let headerRowIndex = -1;
-
-      // Scan up to the first 20 rows to detect headers
-      const scanLimit = Math.min(20, rows.length);
-      for (let i = 0; i < scanLimit; i++) {
-        const headerRow = rows[i];
-        if (!headerRow) continue;
-
-        let tempSerialIndex = -1;
-        let tempDateIndex = -1;
-        const normalizedHeaders = [];
-
-        for (let colIdx = 0; colIdx < headerRow.length; colIdx++) {
-          const val = String(headerRow[colIdx] || "").trim();
-          const normalized = normalizeHeader(val);
-          normalizedHeaders.push(normalized);
-          
-          if (SERIAL_ALIASES.includes(normalized) && tempSerialIndex === -1) {
-            tempSerialIndex = colIdx;
-          }
-          if (CREATION_DATE_ALIASES.includes(normalized) && tempDateIndex === -1) {
-            tempDateIndex = colIdx;
-          }
-        }
-
-        if (tempSerialIndex !== -1 && tempDateIndex !== -1) {
-          serialIndex = tempSerialIndex;
-          dateIndex = tempDateIndex;
-          headerRowIndex = i;
-          
-          console.log("[ONT Activation API Excel] DETECTED HEADER ROW INDEX:", headerRowIndex);
-          console.log("[ONT Activation API Excel] RAW HEADER ROW:", headerRow);
-          console.log("[ONT Activation API Excel] NORMALIZED HEADERS:", normalizedHeaders);
-          console.log(`[ONT Activation API Excel] Dynamic Header Match - SERIAL COLUMN INDEX: ${serialIndex}, DATE COLUMN INDEX: ${dateIndex}`);
-          break;
-        }
+      const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" }) as any[][];
+      if (rows.length === 0) {
+        return NextResponse.json(
+          { success: false, error: "Excel worksheet is empty." },
+          { status: 400 }
+        );
       }
 
-      if (serialIndex === -1 || dateIndex === -1) {
-        // Collect the headers that were actually seen across the scanned rows for diagnostics
-        const scannedLimit = Math.min(20, rows.length);
-        const seenHeaders: string[] = [];
-        for (let i = 0; i < scannedLimit; i++) {
-          const headerRow = rows[i];
-          if (!headerRow) continue;
-          for (const cell of headerRow) {
-            const n = normalizeHeader(String(cell || ""));
-            if (n.length > 0) seenHeaders.push(n);
-          }
-        }
+      const headerRow = rows[0] || [];
+      const headerSerial = String(headerRow[0] || "").trim();
+      const headerDate = String(headerRow[1] || "").trim();
+
+      if (
+        !isFixedTemplateHeader(headerSerial, EXPECTED_SERIAL_HEADER) ||
+        !isFixedTemplateHeader(headerDate, EXPECTED_DATE_HEADER)
+      ) {
         return NextResponse.json(
           {
             success: false,
-            error: `No supported serial/date column was found. Detected headers: [${[...new Set(seenHeaders)].join(", ")}]`
+            error: `Excel upload does not match the fixed template. Expected columns A/B to contain '${EXPECTED_SERIAL_HEADER}' and '${EXPECTED_DATE_HEADER}'.`
           },
           { status: 400 }
         );
       }
 
-      // Start from headerRowIndex + 1 to skip header row and any rows above it
-      for (let i = headerRowIndex + 1; i < rows.length; i++) {
-        const row = rows[i];
-        if (!row) continue;
-        const serial = normalizeSerial(row[serialIndex]);
-        const dateStr = row[dateIndex];
-        const openingTime = parseFlexibleDate(dateStr);
+      rowCount = rows.length;
 
-        if (serial && openingTime) {
-          activations.push({
-            serial,
-            openingTime
+      for (let i = 1; i < rows.length; i++) {
+        const rowNumber = i + 1;
+        const row = rows[i] || [];
+        const serial = normalizeSerial(row[0]);
+        const openingTime = parseActivationDate(row[1]);
+
+        if (!serial) {
+          parseErrors.push({
+            row: rowNumber,
+            rawSerial: String(row[0] || ""),
+            rawDate: row[1],
+            reason: "Serial number missing or invalid"
           });
-        } else if (activations.length === 0 && i <= headerRowIndex + 5) {
-          console.warn(`[ONT Activation API Excel] Row ${i}: skipped. Raw serial:`, JSON.stringify(row[serialIndex]), "| Raw date:", JSON.stringify(row[dateIndex]));
+          continue;
         }
+
+        if (!openingTime) {
+          parseErrors.push({
+            row: rowNumber,
+            rawSerial: serial,
+            rawDate: row[1],
+            reason: "Could not parse 'ONU Creation Time'. Expected DD/MM/YYYY, DD/MM/YYYY HH:mm, ISO 8601, Excel serial, or Date object."
+          });
+          continue;
+        }
+
+        activations.push({ serial, openingTime });
       }
       console.log(`[ONT Activation API] Excel Parsing Complete. Total Rows: ${rowCount}, Valid Activations: ${activations.length}`);
     } 
@@ -361,7 +296,12 @@ export async function POST(request: NextRequest) {
 
     if (activations.length === 0) {
       return NextResponse.json(
-        { success: false, error: "No valid records matched. Headers were detected but no rows contained both a valid serial and a parseable date." },
+        {
+          success: false,
+          error: "No valid records matched. Headers were detected but no rows contained both a valid serial and a parseable date.",
+          parseErrors,
+          totalRows: rowCount
+        },
         { status: 400 }
       );
     }
@@ -374,6 +314,7 @@ export async function POST(request: NextRequest) {
       totalFound: result.totalFound,
       updated: result.updated,
       skipped: result.skipped,
+      parseErrors,
       message: `Successfully processed warranty start file: ${result.updated} updated, ${result.skipped} skipped.`
     }, { status: 200 });
 
