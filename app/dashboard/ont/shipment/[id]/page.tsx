@@ -44,6 +44,15 @@ export default function ShipmentDetails() {
   const [warrantyExpiryTo, setWarrantyExpiryTo] = useState("");
   const [warrantyStatus, setWarrantyStatus] = useState("all");
 
+  // Warranty Count State (read-only, scoped to this shipment)
+  const [wcMode, setWcMode] = useState<"exact" | "month" | "year">("exact");
+  const [wcDate, setWcDate] = useState("");
+  const [wcMonth, setWcMonth] = useState("1");
+  const [wcYear, setWcYear] = useState(String(new Date().getFullYear()));
+  const [wcResult, setWcResult] = useState<{ count: number; label: string } | null>(null);
+  const [wcLoading, setWcLoading] = useState(false);
+  const [wcError, setWcError] = useState<string | null>(null);
+
   // Debugging
   useEffect(() => {
     console.log("ShipmentDetails Page Mounted");
@@ -238,92 +247,173 @@ export default function ShipmentDetails() {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10">
-        {/* Search & Pagination Settings Bar */}
-        <div className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm mb-8 flex flex-col gap-6">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-            <div className="relative w-full lg:max-w-md">
-              <span className="absolute inset-y-0 left-0 pl-4 flex items-center text-gray-400">
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                </svg>
-              </span>
-              <input
-                type="text"
-                placeholder="Search serial number..."
-                value={search}
-                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-                className="w-full pl-12 pr-6 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all shadow-inner"
-              />
-            </div>
 
-            <div className="flex items-center gap-4 text-xs font-black text-gray-400 bg-gray-50 px-6 py-3 rounded-2xl uppercase tracking-widest">
-              <span>Show</span>
-              <select
-                value={limit}
-                onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }}
-                className="bg-transparent text-gray-900 outline-none font-black cursor-pointer"
-              >
-                <option value={10}>10</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-                <option value={200}>200</option>
-              </select>
-              <div className="w-px h-4 bg-gray-200 mx-2"></div>
-              <span>Units: {totalCount.toLocaleString()}</span>
+
+        {/* ── Warranty Expiry Count Widget (Shipment-scoped) ────────────── */}
+        <div className="bg-white p-6 rounded-[2rem] border border-gray-100 shadow-sm mb-8">
+          {/* Header */}
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-9 h-9 bg-amber-50 text-amber-500 rounded-xl flex items-center justify-center flex-shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-gray-900 uppercase tracking-widest">Warranty Expiry Count</h3>
+              <p className="text-[10px] text-gray-400 font-medium mt-0.5">Count ONTs in this shipment by warranty expiry date</p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="flex flex-col gap-2">
-              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Created From</label>
-              <input
-                type="date"
-                value={createdDateFrom}
-                onChange={(e) => { setCreatedDateFrom(e.target.value); setPage(1); }}
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Created To</label>
-              <input
-                type="date"
-                value={createdDateTo}
-                onChange={(e) => { setCreatedDateTo(e.target.value); setPage(1); }}
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Warranty Expiry From</label>
-              <input
-                type="date"
-                value={warrantyExpiryFrom}
-                onChange={(e) => { setWarrantyExpiryFrom(e.target.value); setPage(1); }}
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Warranty Expiry To</label>
-              <input
-                type="date"
-                value={warrantyExpiryTo}
-                onChange={(e) => { setWarrantyExpiryTo(e.target.value); setPage(1); }}
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-              />
-            </div>
-            <div className="flex flex-col gap-2 md:col-span-2 xl:col-span-1">
-              <label className="text-xs font-black uppercase tracking-widest text-gray-400">Warranty Status</label>
-              <select
-                value={warrantyStatus}
-                onChange={(e) => { setWarrantyStatus(e.target.value); setPage(1); }}
-                className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+          {/* Mode Tabs */}
+          <div className="flex gap-2 mb-5">
+            {(["exact", "month", "year"] as const).map((m) => (
+              <button
+                key={m}
+                id={`sw-wc-mode-${m}`}
+                onClick={() => { setWcMode(m); setWcResult(null); setWcError(null); }}
+                className={`px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+                  wcMode === m
+                    ? "bg-amber-500 text-white shadow-sm shadow-amber-100"
+                    : "bg-gray-50 text-gray-400 hover:bg-gray-100"
+                }`}
               >
-                <option value="all">All</option>
-                <option value="active">Warranty Active</option>
-                <option value="expired">Warranty Expired</option>
-              </select>
-            </div>
+                {m === "exact" ? "Exact Date" : m === "month" ? "Month + Year" : "Full Year"}
+              </button>
+            ))}
           </div>
+
+          {/* Inputs + Button */}
+          <div className="flex flex-col md:flex-row items-end gap-4">
+            {wcMode === "exact" && (
+              <div className="flex-1 w-full space-y-1.5">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Date</label>
+                <input
+                  id="sw-wc-input-date"
+                  type="date"
+                  value={wcDate}
+                  onChange={(e) => { setWcDate(e.target.value); setWcResult(null); setWcError(null); }}
+                  className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+                />
+              </div>
+            )}
+
+            {wcMode === "month" && (
+              <>
+                <div className="flex-1 w-full space-y-1.5">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Month</label>
+                  <select
+                    id="sw-wc-input-month"
+                    value={wcMonth}
+                    onChange={(e) => { setWcMonth(e.target.value); setWcResult(null); setWcError(null); }}
+                    className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all appearance-none"
+                  >
+                    {["January","February","March","April","May","June","July","August","September","October","November","December"].map((name, i) => (
+                      <option key={i + 1} value={String(i + 1)}>{name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex-1 w-full space-y-1.5">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Year</label>
+                  <input
+                    id="sw-wc-input-year-month"
+                    type="number"
+                    min={1900}
+                    max={2100}
+                    value={wcYear}
+                    onChange={(e) => { setWcYear(e.target.value); setWcResult(null); setWcError(null); }}
+                    className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+                  />
+                </div>
+              </>
+            )}
+
+            {wcMode === "year" && (
+              <div className="flex-1 w-full space-y-1.5">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Year</label>
+                <input
+                  id="sw-wc-input-year"
+                  type="number"
+                  min={1900}
+                  max={2100}
+                  value={wcYear}
+                  onChange={(e) => { setWcYear(e.target.value); setWcResult(null); setWcError(null); }}
+                  className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+                />
+              </div>
+            )}
+
+            <button
+              id="sw-wc-count-button"
+              disabled={wcLoading || (wcMode === "exact" && !wcDate)}
+              onClick={async () => {
+                setWcLoading(true);
+                setWcError(null);
+                setWcResult(null);
+                try {
+                  let url = `/api/ont/warranty-count?shipmentId=${encodeURIComponent(id)}&`;
+                  if (wcMode === "exact") {
+                    url += `date=${encodeURIComponent(wcDate)}`;
+                  } else if (wcMode === "month") {
+                    url += `month=${encodeURIComponent(wcMonth)}&year=${encodeURIComponent(wcYear)}`;
+                  } else {
+                    url += `year=${encodeURIComponent(wcYear)}`;
+                  }
+                  const res = await fetch(url, {
+                    headers: { "x-user-username": localStorage.getItem("username") || "" },
+                  });
+                  const json = await res.json();
+                  if (json.success) {
+                    setWcResult({ count: json.count, label: json.label });
+                  } else {
+                    setWcError(json.error || "Unknown error");
+                  }
+                } catch {
+                  setWcError("Network error. Please try again.");
+                } finally {
+                  setWcLoading(false);
+                }
+              }}
+              className="px-8 py-3 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-2xl transition-all active:scale-95 shadow-lg shadow-amber-100 disabled:opacity-50 min-w-[140px] whitespace-nowrap"
+            >
+              {wcLoading ? "Counting..." : "Count ONTs"}
+            </button>
+          </div>
+
+          {/* Result / Error */}
+          {(wcResult || wcError) && (
+            <div className="mt-5 pt-5 border-t border-gray-50 animate-in fade-in slide-in-from-top-2 duration-300">
+              {wcError ? (
+                <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-100 rounded-2xl">
+                  <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-red-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                  <p className="text-sm font-bold text-red-600">{wcError}</p>
+                  <button onClick={() => setWcError(null)} className="ml-auto text-red-400 hover:text-red-600 font-bold text-xs">Clear</button>
+                </div>
+              ) : wcResult && (
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-5 bg-amber-50/60 border border-amber-100 rounded-2xl">
+                  <div>
+                    <p className="text-[10px] font-black text-amber-500 uppercase tracking-[0.2em] mb-1">Warranty Expiry: {wcResult.label}</p>
+                    <div className="flex items-baseline gap-3">
+                      <span className="text-4xl font-black text-gray-900">{wcResult.count.toLocaleString()}</span>
+                      <span className="text-sm font-bold text-gray-400">matching ONTs in this shipment</span>
+                    </div>
+                    {wcResult.count === 0 && (
+                      <p className="text-xs font-medium text-gray-400 mt-1">No ONTs in this shipment found for this period.</p>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => { setWcResult(null); setWcError(null); }}
+                    className="text-amber-400 hover:text-amber-600 font-bold text-xs uppercase tracking-widest transition-colors"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+        {/* ── End Warranty Expiry Count Widget ────────────────────────────── */}
 
         {/* Table Section */}
         <div className="bg-white rounded-[2.5rem] border border-gray-100 shadow-sm overflow-hidden">

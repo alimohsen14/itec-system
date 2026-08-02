@@ -474,3 +474,79 @@ export async function deleteShipment(id: string) {
     throw error;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Warranty Expiry Count (read-only reporting)
+// ---------------------------------------------------------------------------
+
+export interface WarrantyCountParams {
+  /** Exact date in "YYYY-MM-DD" format. Takes priority over month/year. */
+  date?: string;
+  /** Month number 1–12. Must be combined with year. */
+  month?: number;
+  /** Four-digit year. Used alone for a full-year query, or with month. */
+  year?: number;
+  /**
+   * Optional – when supplied, limits the count to ONTs belonging to this
+   * shipment only. When omitted the count runs across the whole collection.
+   */
+  shipmentId?: string;
+}
+
+/**
+ * Count ONTs whose warrantyExpiry falls within the requested period.
+ *
+ * Three modes (evaluated in priority order):
+ *   1. Exact date  – date param provided
+ *   2. Month+year  – month + year both provided
+ *   3. Full year   – year only
+ *
+ * Pass shipmentId to scope the count to a single shipment;
+ * omit it for a global count across all ONTs.
+ *
+ * Uses countDocuments for efficiency – no documents are fetched.
+ * Does NOT modify any record.
+ */
+export async function countONTsByWarrantyExpiry(
+  params: WarrantyCountParams
+): Promise<number> {
+  let from: Date;
+  let to: Date;
+
+  if (params.date) {
+    // Mode 1 – exact calendar day
+    from = new Date(`${params.date}T00:00:00`);
+    to   = new Date(`${params.date}T23:59:59.999`);
+  } else if (params.month !== undefined && params.year !== undefined) {
+    // Mode 2 – month + year
+    // Month in Date constructor is 0-indexed
+    from = new Date(params.year, params.month - 1, 1, 0, 0, 0, 0);
+    to   = new Date(params.year, params.month, 0, 23, 59, 59, 999); // day 0 of next month = last day of requested month
+  } else if (params.year !== undefined) {
+    // Mode 3 – full year
+    from = new Date(params.year, 0, 1, 0, 0, 0, 0);   // Jan 1
+    to   = new Date(params.year, 11, 31, 23, 59, 59, 999); // Dec 31
+  } else {
+    throw new Error(
+      "countONTsByWarrantyExpiry: at least one of date, month+year, or year must be provided."
+    );
+  }
+
+  // Build the MongoDB query – optionally scoped to a single shipment
+  const query: Record<string, unknown> = {
+    warrantyExpiry: { $gte: from, $lte: to },
+  };
+  if (params.shipmentId) {
+    query.shipmentId = new Types.ObjectId(params.shipmentId);
+  }
+
+  console.log(
+    `[countONTsByWarrantyExpiry] Counting ONTs with warrantyExpiry between ${from.toISOString()} and ${to.toISOString()}` +
+    (params.shipmentId ? ` scoped to shipment ${params.shipmentId}` : " (global)")
+  );
+
+  const count = await ONT.countDocuments(query);
+
+  console.log(`[countONTsByWarrantyExpiry] Result: ${count}`);
+  return count;
+}
