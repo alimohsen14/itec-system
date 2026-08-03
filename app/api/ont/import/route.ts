@@ -5,6 +5,7 @@ import { Readable } from "stream";
 import * as XLSX from "xlsx";
 import { bulkCreateONTs } from "@/lib/services/ontService";
 import { requireAuth } from "@/lib/middleware/auth";
+import { parseDateValue } from "@/lib/dateUtils";
 
 // Allow larger payloads and longer execution time for file imports
 export const dynamic = "force-dynamic";
@@ -51,7 +52,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const deliveryDate = new Date(deliveryDateStr);
+    const deliveryDate = parseDateValue(deliveryDateStr);
+    if (!deliveryDate) {
+      return NextResponse.json(
+        { success: false, error: "Delivery date is invalid" },
+        { status: 400 }
+      );
+    }
+
     const fileName = file.name.toLowerCase();
     
     console.log(`[ONT Import] Processing file: ${file.name}, type: ${file.type}, size: ${file.size} bytes`);

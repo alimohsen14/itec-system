@@ -1,5 +1,6 @@
-import { ONT, type IONT } from "@/lib/models/ONT";
-import { ONTShipment, type IONTShipment } from "@/lib/models/ONTShipment";
+import { ONT } from "@/lib/models/ONT";
+import { ONTShipment } from "@/lib/models/ONTShipment";
+import { formatDateDisplay, parseDateValue } from "@/lib/dateUtils";
 import { Types } from "mongoose";
 
 export interface PaginationParams {
@@ -107,11 +108,11 @@ export async function getONTsByShipment(shipmentId: string, params: GetONTsByShi
     let filteredData = allData;
 
     if (params.createdDateFrom || params.createdDateTo) {
-      const fromDate = params.createdDateFrom ? new Date(`${params.createdDateFrom}T00:00:00`) : null;
-      const toDate = params.createdDateTo ? new Date(`${params.createdDateTo}T23:59:59.999`) : null;
+      const fromDate = params.createdDateFrom ? parseDateValue(params.createdDateFrom) : null;
+      const toDate = params.createdDateTo ? parseDateValue(params.createdDateTo) : null;
 
       filteredData = filteredData.filter((ont: any) => {
-        const createdAt = ont.createdAt ? new Date(ont.createdAt) : null;
+        const createdAt = ont.createdAt ? parseDateValue(ont.createdAt) : null;
         if (!createdAt) return false;
         if (fromDate && createdAt < fromDate) return false;
         if (toDate && createdAt > toDate) return false;
@@ -120,11 +121,11 @@ export async function getONTsByShipment(shipmentId: string, params: GetONTsByShi
     }
 
     if (params.warrantyExpiryFrom || params.warrantyExpiryTo) {
-      const fromDate = params.warrantyExpiryFrom ? new Date(`${params.warrantyExpiryFrom}T00:00:00`) : null;
-      const toDate = params.warrantyExpiryTo ? new Date(`${params.warrantyExpiryTo}T23:59:59.999`) : null;
+      const fromDate = params.warrantyExpiryFrom ? parseDateValue(params.warrantyExpiryFrom) : null;
+      const toDate = params.warrantyExpiryTo ? parseDateValue(params.warrantyExpiryTo) : null;
 
       filteredData = filteredData.filter((ont: any) => {
-        const warrantyExpiry = ont.warrantyExpiry ? new Date(ont.warrantyExpiry) : null;
+        const warrantyExpiry = ont.warrantyExpiry ? parseDateValue(ont.warrantyExpiry) : null;
         if (!warrantyExpiry) return false;
         if (fromDate && warrantyExpiry < fromDate) return false;
         if (toDate && warrantyExpiry > toDate) return false;
@@ -363,8 +364,7 @@ export async function activateONTs(activations: ActivationData[]) {
         targetActivationDate = defaultActivationDate;
       }
 
-      const existingActivationDate = ont.activationDate ? new Date(ont.activationDate) : null;
-
+      const existingActivationDate = ont.activationDate ? parseDateValue(ont.activationDate) : null;
       const isStillDefaultActivation = !existingActivationDate || existingActivationDate.getTime() === defaultActivationDate.getTime();
 
       if (ont.isActivationLocked) {
@@ -486,11 +486,26 @@ export interface WarrantyCountParams {
   month?: number;
   /** Four-digit year. Used alone for a full-year query, or with month. */
   year?: number;
-  /**
-   * Optional – when supplied, limits the count to ONTs belonging to this
-   * shipment only. When omitted the count runs across the whole collection.
-   */
+  /** Optional – when supplied, limits the count to ONTs belonging to this shipment only. */
   shipmentId?: string;
+  /** When true, returns ONTs whose warranty expiry is before the supplied month/year. */
+  before?: boolean;
+  /** Optional model filter for export/reporting. */
+  model?: string;
+}
+
+export interface WarrantyReport {
+  count: number;
+  breakdown: Array<{ model: string; count: number }>;
+}
+
+export interface WarrantyExportRow {
+  serialNumber: string;
+  model: string;
+  deliveryDate: string | null;
+  activationDate: string | null;
+  warrantyExpiry: string | null;
+  shipmentReference: string | null;
 }
 
 /**
@@ -510,43 +525,189 @@ export interface WarrantyCountParams {
 export async function countONTsByWarrantyExpiry(
   params: WarrantyCountParams
 ): Promise<number> {
-  let from: Date;
-  let to: Date;
+  const report = await getWarrantyExpiryReport(params);
+  return report.count;
+}
 
-  if (params.date) {
-    // Mode 1 – exact calendar day
-    from = new Date(`${params.date}T00:00:00`);
-    to   = new Date(`${params.date}T23:59:59.999`);
-  } else if (params.month !== undefined && params.year !== undefined) {
-    // Mode 2 – month + year
-    // Month in Date constructor is 0-indexed
-    from = new Date(params.year, params.month - 1, 1, 0, 0, 0, 0);
-    to   = new Date(params.year, params.month, 0, 23, 59, 59, 999); // day 0 of next month = last day of requested month
-  } else if (params.year !== undefined) {
-    // Mode 3 – full year
-    from = new Date(params.year, 0, 1, 0, 0, 0, 0);   // Jan 1
-    to   = new Date(params.year, 11, 31, 23, 59, 59, 999); // Dec 31
+export async function getWarrantyExpiryReport(params: WarrantyCountParams): Promise<WarrantyReport> {
+  const { from, to, before } = buildWarrantyExpiryDateRange(params);
+
+  const query: Record<string, unknown> = {};
+  if (before) {
+    query.warrantyExpiry = { $lt: from };
+  } else if (params.date) {
+    query.warrantyExpiry = { $gte: from, $lte: to };
   } else {
-    throw new Error(
-      "countONTsByWarrantyExpiry: at least one of date, month+year, or year must be provided."
-    );
+    query.warrantyExpiry = { $gte: from, $lte: to };
   }
 
-  // Build the MongoDB query – optionally scoped to a single shipment
-  const query: Record<string, unknown> = {
-    warrantyExpiry: { $gte: from, $lte: to },
-  };
   if (params.shipmentId) {
     query.shipmentId = new Types.ObjectId(params.shipmentId);
   }
 
-  console.log(
-    `[countONTsByWarrantyExpiry] Counting ONTs with warrantyExpiry between ${from.toISOString()} and ${to.toISOString()}` +
-    (params.shipmentId ? ` scoped to shipment ${params.shipmentId}` : " (global)")
-  );
+  if (params.model) {
+    query["$expr"] = { $eq: ["$shipmentModel", params.model] };
+  }
 
-  const count = await ONT.countDocuments(query);
+  const pipeline: any[] = [
+    { $match: query },
+    {
+      $lookup: {
+        from: "ontshipments",
+        localField: "shipmentId",
+        foreignField: "_id",
+        as: "shipment",
+      },
+    },
+    { $unwind: { path: "$shipment", preserveNullAndEmptyArrays: true } },
+  ];
 
-  console.log(`[countONTsByWarrantyExpiry] Result: ${count}`);
-  return count;
+  if (params.model) {
+    pipeline.push({ $match: { "shipment.model": params.model } });
+  }
+
+  pipeline.push({
+    $facet: {
+      totalCount: [{ $count: "count" }],
+      byModel: [
+        {
+          $group: {
+            _id: { model: { $ifNull: ["$shipment.model", "Unknown"] } },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { count: -1, _id: 1 } },
+      ],
+    },
+  });
+
+  const [summary] = await ONT.aggregate(pipeline);
+
+  const totalCount = summary?.totalCount?.[0]?.count || 0;
+  const breakdown = (summary?.byModel || []).map((item: any) => ({
+    model: item._id?.model || "Unknown",
+    count: item.count,
+  }));
+
+  return { count: totalCount, breakdown };
+}
+
+/**
+ * Helper to build date range (from, to) for warranty expiry filtering
+ */
+export function buildWarrantyExpiryDateRange(params: {
+  date?: string;
+  month?: number;
+  year?: number;
+  before?: boolean;
+}): { from: Date; to: Date; before: boolean } {
+  const before = Boolean(params.before);
+  let from: Date;
+  let to: Date;
+
+  if (params.date) {
+    const parsedDate = parseDateValue(params.date);
+    if (!parsedDate) {
+      throw new Error("buildWarrantyExpiryDateRange: invalid date provided.");
+    }
+    from = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate(), 0, 0, 0, 0);
+    to = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate(), 23, 59, 59, 999);
+  } else if (params.month !== undefined && params.year !== undefined) {
+    from = new Date(params.year, params.month - 1, 1, 0, 0, 0, 0);
+    to = new Date(params.year, params.month, 0, 23, 59, 59, 999);
+  } else if (params.year !== undefined) {
+    from = new Date(params.year, 0, 1, 0, 0, 0, 0);
+    to = new Date(params.year, 11, 31, 23, 59, 59, 999);
+  } else {
+    throw new Error(
+      "buildWarrantyExpiryDateRange: month+year or year must be provided."
+    );
+  }
+
+  return { from, to, before };
+}
+
+export interface WarrantySearchParams extends WarrantyCountParams {
+  limit?: number;
+}
+
+/**
+ * Search ONTs whose activationDate falls within the requested period.
+ * Read-only list search with project fields and max limit 500.
+ */
+export async function searchONTsByWarrantyExpiry(params: WarrantySearchParams) {
+  const { from, to } = buildWarrantyExpiryDateRange(params);
+  const maxLimit = Math.min(params.limit || 500, 500);
+
+  const query: Record<string, unknown> = {
+    activationDate: { $gte: from, $lte: to },
+  };
+
+  if (params.shipmentId) {
+    query.shipmentId = new Types.ObjectId(params.shipmentId);
+  }
+
+  const [totalCount, items] = await Promise.all([
+    ONT.countDocuments(query),
+    ONT.find(query, {
+      serialNumber: 1,
+      activationDate: 1,
+      warrantyExpiry: 1,
+      shipmentId: 1,
+      createdAt: 1,
+    })
+      .sort({ activationDate: 1, serialNumber: 1 })
+      .limit(maxLimit)
+      .populate("shipmentId", "make model deliveryDate _id")
+      .lean(),
+  ]);
+
+  return {
+    totalCount,
+    limit: maxLimit,
+    isTruncated: totalCount > maxLimit,
+    items,
+  };
+}
+
+export async function getWarrantyExpiryExportRows(params: WarrantyCountParams): Promise<WarrantyExportRow[]> {
+  const { from, to, before } = buildWarrantyExpiryDateRange(params);
+
+  const query: Record<string, unknown> = {};
+  if (before) {
+    query.warrantyExpiry = { $lt: from };
+  } else {
+    query.warrantyExpiry = { $gte: from, $lte: to };
+  }
+
+  if (params.shipmentId) {
+    query.shipmentId = new Types.ObjectId(params.shipmentId);
+  }
+
+  const items = await ONT.find(query, {
+    serialNumber: 1,
+    shipmentId: 1,
+    activationDate: 1,
+    warrantyExpiry: 1,
+    createdAt: 1,
+  })
+    .sort({ serialNumber: 1 })
+    .populate("shipmentId", "make model deliveryDate _id")
+    .lean();
+
+  const filteredItems = params.model
+    ? items.filter((item: any) => {
+        const modelName = item.shipmentId?.model || "Unknown";
+        return modelName === params.model;
+      })
+    : items;
+
+  return filteredItems.map((item: any) => ({
+    serialNumber: item.serialNumber || "-",
+    model: item.shipmentId?.model || "Unknown",
+    deliveryDate: item.shipmentId?.deliveryDate ? formatDateDisplay(item.shipmentId.deliveryDate) : null,
+    activationDate: item.activationDate ? formatDateDisplay(item.activationDate) : null,
+    warrantyExpiry: item.warrantyExpiry ? formatDateDisplay(item.warrantyExpiry) : null,
+    shipmentReference: item.shipmentId?._id ? item.shipmentId._id.toString() : null,
+  }));
 }

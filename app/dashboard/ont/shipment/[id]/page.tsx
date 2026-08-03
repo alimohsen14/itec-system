@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
+import { formatDateDisplay, parseDateValue } from "@/lib/dateUtils";
 
 interface ONTRecord {
   _id: string;
@@ -150,20 +151,12 @@ export default function ShipmentDetails() {
 
   const isExpired = (expiryStr: string | null | undefined) => {
     if (!expiryStr) return false;
-    return new Date(expiryStr) < new Date();
+    const expiryDate = parseDateValue(expiryStr);
+    if (!expiryDate) return false;
+    return expiryDate < new Date();
   };
 
-  const formatONTDate = (date: string | Date | null | undefined) => {
-    if (!date) return "-";
-    const d = new Date(date);
-    if (isNaN(d.getTime())) return "-";
-    
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
-    
-    return `${day}/${month}/${year}`;
-  };
+  const formatONTDate = (date: string | Date | null | undefined) => formatDateDisplay(date);
 
   if (!isAuthorized) return null;
 
@@ -352,7 +345,7 @@ export default function ShipmentDetails() {
                 try {
                   let url = `/api/ont/warranty-count?shipmentId=${encodeURIComponent(id)}&`;
                   if (wcMode === "exact") {
-                    url += `date=${encodeURIComponent(wcDate)}`;
+                    url += `date=${encodeURIComponent(formatDateDisplay(wcDate))}`;
                   } else if (wcMode === "month") {
                     url += `month=${encodeURIComponent(wcMonth)}&year=${encodeURIComponent(wcYear)}`;
                   } else {

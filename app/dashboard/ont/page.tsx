@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { formatDateDisplay, parseDateValue } from "@/lib/dateUtils";
 
 interface ONTShipment {
   _id: string;
@@ -52,14 +53,16 @@ export default function ONTDashboard() {
   const [searchResult, setSearchResult] = useState<any>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  // Warranty Count State (read-only)
-  const [wcMode, setWcMode] = useState<"exact" | "month" | "year">("exact");
-  const [wcDate, setWcDate] = useState("");
+  // Warranty Report State (read-only)
+  const [wcMode, setWcMode] = useState<"month" | "year" | "before">("month");
   const [wcMonth, setWcMonth] = useState("1");
   const [wcYear, setWcYear] = useState(String(new Date().getFullYear()));
-  const [wcResult, setWcResult] = useState<{ count: number; label: string } | null>(null);
+  const [wcSort, setWcSort] = useState<"count" | "model">("count");
+  const [wcResult, setWcResult] = useState<{ count: number; label: string; breakdown: Array<{ model: string; count: number }> } | null>(null);
   const [wcLoading, setWcLoading] = useState(false);
   const [wcError, setWcError] = useState<string | null>(null);
+  const [wcExporting, setWcExporting] = useState(false);
+  const [wcActiveExportModel, setWcActiveExportModel] = useState<string | null>(null);
 
   // --- Auth Check ---
   const [username, setUsername] = useState<string | null>(null);
@@ -506,19 +509,75 @@ export default function ONTDashboard() {
 
   const isExpired = (expiryStr: string | null | undefined) => {
     if (!expiryStr) return false;
-    return new Date(expiryStr) < new Date();
+    const expiryDate = parseDateValue(expiryStr);
+    if (!expiryDate) return false;
+    return expiryDate < new Date();
   };
 
-  const formatONTDate = (date: string | Date | null | undefined) => {
-    if (!date) return "-";
-    const d = new Date(date);
-    if (isNaN(d.getTime())) return "-";
-    
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
-    
-    return `${day}/${month}/${year}`;
+  const formatONTDate = (date: string | Date | null | undefined) => formatDateDisplay(date);
+
+  const handleWarrantyExport = async (model?: string) => {
+    if (!wcResult) return;
+
+    setWcError(null);
+    setWcExporting(true);
+    setWcActiveExportModel(model || null);
+
+    try {
+      const params = new URLSearchParams();
+      if (wcMode === "before") {
+        params.set("before", "1");
+      }
+      if (wcMode !== "year") {
+        params.set("month", wcMonth);
+      }
+      params.set("year", wcYear);
+      if (model) {
+        params.set("model", model);
+      }
+
+      const res = await fetch(`/api/ont/warranty-export?${params.toString()}`, {
+        headers: { "x-user-username": localStorage.getItem("username") || "" },
+      });
+      const json = await res.json();
+
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Unable to export warranty rows");
+      }
+
+      const rows = Array.isArray(json.rows) ? json.rows : [];
+      if (rows.length === 0) {
+        setWcError("No matching ONTs found to export.");
+        return;
+      }
+
+      const XLSX = await import("xlsx");
+      const sheet = XLSX.utils.json_to_sheet(rows.map((row: any) => ({
+        "Serial Number": row.serialNumber,
+        Model: row.model,
+        "Delivery Date": row.deliveryDate || "",
+        "Activation Date": row.activationDate || "",
+        "Warranty Expiry": row.warrantyExpiry || "",
+        "Shipment Reference": row.shipmentReference || "",
+      })));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, "Warranty Export");
+      const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+      const blob = new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `${model ? `${model.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-` : ""}warranty-export-${wcMode === "before" ? "before" : wcMode}-${wcYear}-${wcMonth}.xlsx`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    } catch (error) {
+      console.error("Warranty export failed", error);
+      setWcError(error instanceof Error ? error.message : "Unable to export warranty rows");
+    } finally {
+      setWcExporting(false);
+      setWcActiveExportModel(null);
+    }
   };
 
   if (!isAuthorized) return null;
@@ -690,121 +749,88 @@ export default function ONTDashboard() {
           )}
         </div>
 
-        {/* ── Warranty Expiry Count Widget ─────────────────────────────── */}
+        {/* ── Warranty Reporting Widget ─────────────────────────────── */}
         <div className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-xl shadow-blue-500/5 mb-12">
-          {/* Header */}
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-10 h-10 bg-amber-50 text-amber-500 rounded-xl flex items-center justify-center flex-shrink-0">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-6">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-amber-50 text-amber-500 rounded-xl flex items-center justify-center flex-shrink-0">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                </svg>
+              </div>
+              <div>
+                <h3 className="text-base font-black text-gray-900 uppercase tracking-widest">Warranty Reporting</h3>
+                <p className="text-xs text-gray-400 font-medium mt-0.5">Review warranty expiries by period and model breakdown</p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-base font-black text-gray-900 uppercase tracking-widest">Warranty Expiry Count</h3>
-              <p className="text-xs text-gray-400 font-medium mt-0.5">Count ONTs by warranty expiry date — read only</p>
+            <div className="flex flex-wrap gap-2">
+              {([
+                { key: "month", label: "Month + Year" },
+                { key: "year", label: "Full Year" },
+                { key: "before", label: "Before Month + Year" },
+              ] as const).map((m) => (
+                <button
+                  key={m.key}
+                  onClick={() => { setWcMode(m.key); setWcResult(null); setWcError(null); }}
+                  className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                    wcMode === m.key
+                      ? "bg-amber-500 text-white shadow-md shadow-amber-100"
+                      : "bg-gray-50 text-gray-400 hover:bg-gray-100"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Mode Tabs */}
-          <div className="flex gap-2 mb-6">
-            {(["exact", "month", "year"] as const).map((m) => (
-              <button
-                key={m}
-                id={`wc-mode-${m}`}
-                onClick={() => { setWcMode(m); setWcResult(null); setWcError(null); }}
-                className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
-                  wcMode === m
-                    ? "bg-amber-500 text-white shadow-md shadow-amber-100"
-                    : "bg-gray-50 text-gray-400 hover:bg-gray-100"
-                }`}
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-4 items-end">
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Month</label>
+              <select
+                value={wcMonth}
+                onChange={(e) => { setWcMonth(e.target.value); setWcResult(null); setWcError(null); }}
+                className="w-full px-5 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all appearance-none"
               >
-                {m === "exact" ? "Exact Date" : m === "month" ? "Month + Year" : "Full Year"}
-              </button>
-            ))}
-          </div>
+                {["January","February","March","April","May","June","July","August","September","October","November","December"].map((name, i) => (
+                  <option key={i + 1} value={String(i + 1)}>{name}</option>
+                ))}
+              </select>
+            </div>
 
-          {/* Inputs + Button */}
-          <div className="flex flex-col md:flex-row items-end gap-4">
-            {wcMode === "exact" && (
-              <div className="flex-1 w-full space-y-1.5">
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Date</label>
-                <input
-                  id="wc-input-date"
-                  type="date"
-                  value={wcDate}
-                  onChange={(e) => { setWcDate(e.target.value); setWcResult(null); setWcError(null); }}
-                  className="w-full px-5 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-                />
-              </div>
-            )}
-
-            {wcMode === "month" && (
-              <>
-                <div className="flex-1 w-full space-y-1.5">
-                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Month</label>
-                  <select
-                    id="wc-input-month"
-                    value={wcMonth}
-                    onChange={(e) => { setWcMonth(e.target.value); setWcResult(null); setWcError(null); }}
-                    className="w-full px-5 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all appearance-none"
-                  >
-                    {["January","February","March","April","May","June","July","August","September","October","November","December"].map((name, i) => (
-                      <option key={i + 1} value={String(i + 1)}>{name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex-1 w-full space-y-1.5">
-                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Year</label>
-                  <input
-                    id="wc-input-year-month"
-                    type="number"
-                    min={1900}
-                    max={2100}
-                    value={wcYear}
-                    onChange={(e) => { setWcYear(e.target.value); setWcResult(null); setWcError(null); }}
-                    className="w-full px-5 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-                  />
-                </div>
-              </>
-            )}
-
-            {wcMode === "year" && (
-              <div className="flex-1 w-full space-y-1.5">
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Year</label>
-                <input
-                  id="wc-input-year"
-                  type="number"
-                  min={1900}
-                  max={2100}
-                  value={wcYear}
-                  onChange={(e) => { setWcYear(e.target.value); setWcResult(null); setWcError(null); }}
-                  className="w-full px-5 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
-                />
-              </div>
-            )}
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] ml-1">Year</label>
+              <input
+                type="number"
+                min={1900}
+                max={2100}
+                value={wcYear}
+                onChange={(e) => { setWcYear(e.target.value); setWcResult(null); setWcError(null); }}
+                className="w-full px-5 py-4 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-2 focus:ring-amber-400 focus:bg-white outline-none font-bold text-gray-900 transition-all"
+              />
+            </div>
 
             <button
-              id="wc-count-button"
-              disabled={wcLoading || (wcMode === "exact" && !wcDate)}
+              disabled={wcLoading}
               onClick={async () => {
                 setWcLoading(true);
                 setWcError(null);
                 setWcResult(null);
                 try {
-                  let url = "/api/ont/warranty-count?";
-                  if (wcMode === "exact") {
-                    url += `date=${encodeURIComponent(wcDate)}`;
-                  } else if (wcMode === "month") {
-                    url += `month=${encodeURIComponent(wcMonth)}&year=${encodeURIComponent(wcYear)}`;
-                  } else {
-                    url += `year=${encodeURIComponent(wcYear)}`;
+                  const params = new URLSearchParams();
+                  if (wcMode === "before") {
+                    params.set("before", "1");
                   }
-                  const res = await fetch(url, {
+                  if (wcMode !== "year") {
+                    params.set("month", wcMonth);
+                  }
+                  params.set("year", wcYear);
+                  const res = await fetch(`/api/ont/warranty-count?${params.toString()}`, {
                     headers: { "x-user-username": localStorage.getItem("username") || "" },
                   });
                   const json = await res.json();
                   if (json.success) {
-                    setWcResult({ count: json.count, label: json.label });
+                    setWcResult({ count: json.count, label: json.label, breakdown: json.breakdown || [] });
                   } else {
                     setWcError(json.error || "Unknown error");
                   }
@@ -814,15 +840,14 @@ export default function ONTDashboard() {
                   setWcLoading(false);
                 }
               }}
-              className="px-10 py-4 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-2xl transition-all active:scale-95 shadow-lg shadow-amber-100 disabled:opacity-50 min-w-[160px] whitespace-nowrap"
+              className="px-10 py-4 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-2xl transition-all active:scale-95 shadow-lg shadow-amber-100 disabled:opacity-50 min-w-[180px] whitespace-nowrap"
             >
-              {wcLoading ? "Counting..." : "Count ONTs"}
+              {wcLoading ? "Running report..." : "Run Report"}
             </button>
           </div>
 
-          {/* Result / Error */}
           {(wcResult || wcError) && (
-            <div className="mt-6 pt-6 border-t border-gray-50 animate-in fade-in slide-in-from-top-2 duration-300">
+            <div className="mt-8 pt-6 border-t border-gray-50 animate-in fade-in slide-in-from-top-2 duration-300">
               {wcError ? (
                 <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-100 rounded-2xl">
                   <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-red-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -832,29 +857,83 @@ export default function ONTDashboard() {
                   <button onClick={() => setWcError(null)} className="ml-auto text-red-400 hover:text-red-600 font-bold text-xs">Clear</button>
                 </div>
               ) : wcResult && (
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-6 bg-amber-50/60 border border-amber-100 rounded-2xl">
-                  <div>
-                    <p className="text-[10px] font-black text-amber-500 uppercase tracking-[0.2em] mb-1">Warranty Expiry: {wcResult.label}</p>
-                    <div className="flex items-baseline gap-3">
-                      <span className="text-5xl font-black text-gray-900">{wcResult.count.toLocaleString()}</span>
-                      <span className="text-sm font-bold text-gray-400">matching ONTs</span>
+                <div className="space-y-6">
+                  <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 p-6 bg-amber-50/60 border border-amber-100 rounded-2xl">
+                    <div>
+                      <p className="text-[10px] font-black text-amber-500 uppercase tracking-[0.2em] mb-1">Warranty Period: {wcResult.label}</p>
+                      <div className="flex items-baseline gap-3">
+                        <span className="text-5xl font-black text-gray-900">{wcResult.count.toLocaleString()}</span>
+                        <span className="text-sm font-bold text-gray-400">matching ONTs</span>
+                      </div>
+                      {wcResult.count === 0 && (
+                        <p className="text-xs font-medium text-gray-400 mt-1">No ONTs found for this period.</p>
+                      )}
                     </div>
-                    {wcResult.count === 0 && (
-                      <p className="text-xs font-medium text-gray-400 mt-1">No ONTs found for this period.</p>
-                    )}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Sort by</span>
+                      <button
+                        onClick={() => setWcSort("count")}
+                        className={`px-3 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                          wcSort === "count" ? "bg-amber-500 text-white" : "bg-white text-gray-500 border border-gray-100"
+                        }`}
+                      >
+                        Count
+                      </button>
+                      <button
+                        onClick={() => setWcSort("model")}
+                        className={`px-3 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                          wcSort === "model" ? "bg-amber-500 text-white" : "bg-white text-gray-500 border border-gray-100"
+                        }`}
+                      >
+                        Model
+                      </button>
+                      <button
+                        disabled={wcExporting || wcResult.count === 0}
+                        onClick={() => handleWarrantyExport()}
+                        className="px-3 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                      >
+                        {wcExporting && wcActiveExportModel === null ? "Exporting..." : "Export All"}
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    onClick={() => { setWcResult(null); setWcError(null); }}
-                    className="text-amber-400 hover:text-amber-600 font-bold text-xs uppercase tracking-widest transition-colors"
-                  >
-                    Clear
-                  </button>
+
+                  <div className="overflow-x-auto border border-gray-100 rounded-2xl">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-gray-50/80 border-b border-gray-100">
+                          <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Model</th>
+                          <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Count</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-50">
+                        {[...wcResult.breakdown]
+                          .sort((a, b) => wcSort === "count" ? b.count - a.count || a.model.localeCompare(b.model) : a.model.localeCompare(b.model))
+                          .map((item) => (
+                            <tr key={item.model} className="hover:bg-amber-50/20 transition-all">
+                              <td className="px-6 py-4 font-bold text-gray-900">{item.model}</td>
+                              <td className="px-6 py-4 text-sm font-black text-gray-600">
+                                <div className="flex items-center justify-between gap-3">
+                                  <span>{item.count.toLocaleString()}</span>
+                                  <button
+                                    disabled={wcExporting || item.count === 0}
+                                    onClick={() => handleWarrantyExport(item.model)}
+                                    className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-[0.2em] bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                                  >
+                                    {wcExporting && wcActiveExportModel === item.model ? "Exporting..." : "Export"}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
-        {/* ── End Warranty Expiry Count Widget ─────────────────────────── */}
+        {/* ── End Warranty Reporting Widget ─────────────────────────── */}
 
         <h2 className="text-xl font-black text-gray-900 mb-6 uppercase tracking-widest">Recent Shipments</h2>
         {loading && shipments.length === 0 ? (

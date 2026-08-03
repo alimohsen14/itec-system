@@ -1,7 +1,8 @@
 import { connectDB } from "@/lib/mongodb";
-import { countONTsByWarrantyExpiry } from "@/lib/services/ontService";
+import { getWarrantyExpiryReport } from "@/lib/services/ontService";
 import { requireAuth } from "@/lib/middleware/auth";
 import { NextRequest, NextResponse } from "next/server";
+import { formatDateDisplay, parseDateValue } from "@/lib/dateUtils";
 
 /**
  * GET /api/ont/warranty-count
@@ -29,6 +30,7 @@ export async function GET(request: NextRequest) {
   const dateParam = searchParams.get("date");
   const monthParam = searchParams.get("month");
   const yearParam = searchParams.get("year");
+  const beforeParam = searchParams.get("before");
   const shipmentIdParam = searchParams.get("shipmentId") ?? undefined;
 
   // Validate shipmentId format when present (MongoDB ObjectId = 24 hex chars)
@@ -38,6 +40,8 @@ export async function GET(request: NextRequest) {
       { status: 400 }
     );
   }
+
+  const before = beforeParam === "1" || beforeParam === "true";
 
   // Validate: at least one param must be supplied
   if (!dateParam && !monthParam && !yearParam) {
@@ -70,21 +74,26 @@ export async function GET(request: NextRequest) {
   }
 
   // Determine filter mode and build a human-readable label
-  let filterMode: "exact" | "month" | "year";
+  let filterMode: "exact" | "month" | "year" | "before";
   let label: string;
 
   if (dateParam) {
-    // Validate date format YYYY-MM-DD
-    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-    if (!dateRegex.test(dateParam)) {
+    const parsedDate = parseDateValue(dateParam);
+    if (!parsedDate) {
       return NextResponse.json(
-        { success: false, error: 'Invalid date format. Expected "YYYY-MM-DD".' },
+        { success: false, error: 'Invalid date format. Expected "DD/MM/YYYY" or "YYYY-MM-DD".' },
         { status: 400 }
       );
     }
-    const [y, m, d] = dateParam.split("-");
     filterMode = "exact";
-    label = `${d}/${m}/${y}`;
+    label = formatDateDisplay(parsedDate);
+  } else if (before && monthParam && yearParam) {
+    filterMode = "before";
+    const monthNames = [
+      "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December",
+    ];
+    label = `Before ${monthNames[month! - 1]} ${year}`;
   } else if (monthParam && yearParam) {
     filterMode = "month";
     const monthNames = [
@@ -101,15 +110,16 @@ export async function GET(request: NextRequest) {
   try {
     await connectDB();
 
-    const count = await countONTsByWarrantyExpiry({
+    const report = await getWarrantyExpiryReport({
       date: dateParam ?? undefined,
       month,
       year,
       shipmentId: shipmentIdParam,
+      before,
     });
 
     return NextResponse.json(
-      { success: true, count, filter: filterMode, label },
+      { success: true, count: report.count, breakdown: report.breakdown, filter: filterMode, label },
       { status: 200 }
     );
   } catch (error) {

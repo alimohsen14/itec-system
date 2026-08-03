@@ -3,9 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import csvParser from "csv-parser";
 import { Readable } from "stream";
 import * as XLSX from "xlsx";
-import { parseISO, parse, isValid } from "date-fns";
 import { activateONTs, type ActivationData } from "@/lib/services/ontService";
 import { requireAuth } from "@/lib/middleware/auth";
+import { parseDateValue } from "@/lib/dateUtils";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // Max execution duration in seconds for serverless functions on Vercel
@@ -42,48 +42,9 @@ const normalizeSerial = (val: any): string | null => {
   return s.length > 0 ? s : null;
 };
 
-// parseActivationDate accepts Huawei export values and treats slash-separated dates
-// as DD/MM/YYYY or DD/MM/YYYY HH:mm, not US-style MM/DD/YYYY. It also accepts
-// ISO 8601 strings, JS Date objects, and Excel serial date numbers.
-const parseActivationDate = (val: any): Date | null => {
-  if (val === null || val === undefined) return null;
-
-  const normalizeToLocalDate = (date: Date): Date =>
-    new Date(date.getFullYear(), date.getMonth(), date.getDate());
-
-  if (val instanceof Date) {
-    if (!isValid(val)) return null;
-    return normalizeToLocalDate(val);
-  }
-
-  const stringValue = typeof val === "string" ? val.trim() : "";
-  if (typeof val === "number" || /^\d+(\.\d+)?$/.test(stringValue)) {
-    const num = typeof val === "number" ? val : parseFloat(stringValue);
-    if (Number.isFinite(num) && num >= 1 && num <= 2958465) {
-      const utc = new Date((num - 25569) * 86400 * 1000);
-      if (isValid(utc)) {
-        return normalizeToLocalDate(new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()));
-      }
-    }
-  }
-
-  if (!stringValue) return null;
-
-  const isoDate = parseISO(stringValue);
-  if (isValid(isoDate)) {
-    return normalizeToLocalDate(isoDate);
-  }
-
-  const slashFormats = ["d/M/yyyy H:mm", "d/M/yyyy HH:mm", "d/M/yyyy"];
-  for (const formatStr of slashFormats) {
-    const parsed = parse(stringValue, formatStr, new Date());
-    if (isValid(parsed)) {
-      return normalizeToLocalDate(parsed);
-    }
-  }
-
-  return null;
-};
+// parseActivationDate accepts Huawei export values and standardizes them
+// to a single local-date interpretation so day/month swaps are never introduced.
+const parseActivationDate = (val: any): Date | null => parseDateValue(val);
 
 /**
  * POST /api/ont/activate
